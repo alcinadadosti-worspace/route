@@ -644,6 +644,13 @@
   color: var(--vermelho-falha);
 }
 
+/* O comprovante abre DENTRO da grade de ações: sem ocupar a linha toda, caía
+   numa coluna só — metade da largura — e, com o "estou na porta" (mais largo),
+   a coluna crescia e espremia o botão do WhatsApp ao lado. */
+.acoes .comprovante {
+  grid-column: 1 / -1;
+}
+
 .acoes .motivos {
   grid-column: 1 / -1;
   display: grid;
@@ -1281,4 +1288,150 @@
   min-height: var(--alvo-toque, 48px);
   min-width: var(--alvo-toque, 48px);
   padding: 0 8px;
+}
+
+/* ── Rota própria × automatizada ─────────────────────────────────────────── */
+
+/* Seletor do modo: dois botões grandes, lado a lado — a escolha que muda a
+   tela inteira não pode parecer um filtro qualquer. */
+.modo-rota {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.modo-rota button {
+  min-height: var(--alvo-toque);
+  border: 2px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--superficie);
+  color: var(--texto);
+  font-family: var(--fonte-caps);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-size: 0.85rem;
+  padding: 6px 8px;
+}
+
+.modo-rota button[aria-pressed='true'] {
+  background: var(--ambar);
+  border-color: var(--ambar);
+  color: #121212;
+  font-weight: 700;
+}
+
+.modo-nota {
+  font-size: 0.85rem;
+  color: var(--texto-2);
+  line-height: 1.4;
+  margin-bottom: 12px;
+}
+
+/* Busca da porta: o que o motorista digita com a caixa na outra mão. */
+.busca-parada {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: var(--alvo-toque);
+  margin-bottom: 12px;
+  padding: 0 14px;
+  border: 2px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--fundo);
+  color: var(--texto);
+  font-family: var(--fonte-corpo);
+  font-size: 1.1rem;
+}
+
+.busca-parada:focus {
+  outline: 2px solid var(--ambar);
+  border-color: var(--ambar);
+}
+
+/* Selo do local: confirmado em campo (verdade) ou a confirmar (provisório). */
+.selo-local {
+  display: inline-block;
+  margin: 6px 6px 0 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--borda);
+  font-size: 0.75rem;
+  font-family: var(--fonte-caps);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--texto-2);
+}
+
+.selo-local.confirmado {
+  border-color: var(--verde-maq);
+  color: var(--verde-maq);
+}
+
+/* "Estou na porta — marcar este local", dentro do comprovante. */
+.comprovante-local {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-height: var(--alvo-toque);
+  padding: 10px;
+  border: 1px solid var(--verde-maq);
+  border-radius: var(--raio);
+  color: var(--texto);
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+
+.comprovante-local input {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  accent-color: var(--verde-maq);
+}
+
+.comprovante-local small {
+  display: block;
+  margin-top: 4px;
+  color: var(--texto-2);
+  font-size: 0.8rem;
+}
+
+/* O que a última entrega ensinou ao app — local marcado, endereço velho, GPS
+   fraco. Fica até o motorista dispensar. */
+.aviso-local {
+  border: 1px solid var(--verde-maq);
+  border-left-width: 6px;
+  border-radius: var(--raio);
+  padding: 12px;
+  margin-bottom: 12px;
+  background: color-mix(in srgb, var(--verde-maq) 8%, var(--superficie));
+  line-height: 1.4;
+}
+
+.aviso-local.alerta {
+  border-color: var(--ambar);
+  background: color-mix(in srgb, var(--ambar) 10%, var(--superficie));
+}
+
+.aviso-local p {
+  margin: 0 0 8px;
+}
+
+.aviso-local .aviso-local-acoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.aviso-local button {
+  min-height: var(--alvo-toque);
+  padding: 0 14px;
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--superficie);
+  color: var(--texto);
+}
+
+.parada.excecao {
+  border-style: dashed;
 }

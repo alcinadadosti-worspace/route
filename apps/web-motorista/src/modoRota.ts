@@ -1,0 +1,74 @@
+import { normalizar, type ModoDaRota } from '@rota/shared';
+
+/**
+ * Rota PRÓPRIA ou AUTOMATIZADA — a escolha do motorista, por rota.
+ *
+ * Na própria ele sai entregando na ordem que conhece; na porta procura a
+ * cliente pelo nome, pelo número do pedido ou pela rua, confirma a entrega, e
+ * o app aprende onde ela mora. Na automatizada o app faz o que faz de melhor:
+ * otimiza, navega, ordena pelo mais perto. A automatizada só presta quando os
+ * locais já foram confirmados — com endereço velho, "mais perto" é mentira.
+ */
+
+const CHAVE = (rotaId: string) => `rota:modo:${rotaId}`;
+
+/**
+ * A escolha guardada neste aparelho; null se nunca escolheu. O armazenamento
+ * pode não existir (navegação privada, dados limpos) — aí é como nunca ter
+ * escolhido, e a tela abre no modo sugerido.
+ */
+export function lerModo(rotaId: string): ModoDaRota | null {
+  try {
+    const valor = localStorage.getItem(CHAVE(rotaId));
+    return valor === 'propria' || valor === 'automatizada' ? valor : null;
+  } catch {
+    return null;
+  }
+}
+
+export function gravarModo(rotaId: string, modo: ModoDaRota): void {
+  try {
+    localStorage.setItem(CHAVE(rotaId), modo);
+  } catch {
+    // Sem armazenamento a escolha vale enquanto o app estiver aberto.
+  }
+}
+
+export interface ParadaBuscavel {
+  cliente: string;
+  endereco: string;
+  /** Número impresso no PDF (PARADA 07 / E2). */
+  rotulo: string;
+  numeroPedido?: string | null;
+  numeroNota?: number;
+}
+
+/**
+ * Busca da porta: o motorista digita o que tem na mão — um pedaço do nome
+ * ("socorro"), o número do pedido que está na caixa, o número da parada do
+ * papel, ou a rua. Sem acento, sem caixa; cada palavra digitada tem de
+ * aparecer em algum lugar ("maria igaci" acha a Maria de Igaci, não toda Maria).
+ */
+export function buscarParadas<P extends ParadaBuscavel>(paradas: P[], termo: string): P[] {
+  const palavras = normalizar(termo).split(' ').filter(Boolean);
+  if (palavras.length === 0) return paradas;
+  return paradas.filter((p) => {
+    const texto = normalizar(
+      [p.cliente, p.endereco, p.rotulo, p.numeroPedido ?? '', p.numeroNota != null ? String(p.numeroNota) : ''].join(
+        ' ',
+      ),
+    );
+    // Número curto é o da PARADA, e casa inteiro, sem os zeros do papel: "7"
+    // acha "PARADA 07" e não todo pedido com um 7 no meio. Número comprido é
+    // pedido ou nota, e vale o pedaço — o motorista lê os últimos dígitos da caixa.
+    const numeros = texto.match(/\d+/g)?.map(semZeros) ?? [];
+    return palavras.every((w) => {
+      if (!/^\d+$/.test(w)) return texto.includes(w);
+      return w.length <= 3 ? numeros.includes(semZeros(w)) : texto.includes(w);
+    });
+  });
+}
+
+function semZeros(n: string): string {
+  return n.replace(/^0+(?=\d)/, '');
+}

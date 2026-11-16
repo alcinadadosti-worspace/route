@@ -61,6 +61,9 @@ export interface CandidataParada {
   /** Denormalizado para a ParadaRota: liga o "navegar e mapear" no app do
    * motorista sem depender do doc do cliente estar no cache offline. */
   precisaMapear: boolean;
+  /** A entrega é no local escolhido pelo escritório para o pedido (8.4), não na
+   * casa da cliente: a confirmação dela não pode virar o local da cliente. */
+  entregaEmOutroLocal: boolean;
   /** CD de origem do pedido, deduzido do emitente da nota (seção 8.5). */
   cdId: string | null;
 }
@@ -179,6 +182,7 @@ export async function coletarParadas(
       // Entrega em local diverso já é um ponto escolhido pelo Admin Estoque; senão,
       // reflete a situação de mapeamento do cliente (aproximado → mapear em campo).
       precisaMapear: usaEntrega ? false : precisaMapearEmCampo(cliente.statusMapeamento),
+      entregaEmOutroLocal: usaEntrega,
       cdId: pedido.cdId ?? null,
     });
   }

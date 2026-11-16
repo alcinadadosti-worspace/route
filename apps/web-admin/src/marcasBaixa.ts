@@ -44,3 +44,16 @@ export function avisoDasMarcasTiradas(tiradas: Array<{ nome: string | null }>): 
     'ou deixou de ser desta rota. Confira as outras marcas e registre.'
   );
 }
+
+/**
+ * Quantas paradas (e exceções) desta rota o motorista já confirmou PELO APP —
+ * resolvidas sem a marca da baixa do painel. Com o motorista usando o app
+ * (rota própria ou automatizada), a baixa do painel vira exceção: confirmação
+ * feita sem sinal ainda pode estar no celular dele, e o painel dando "não
+ * entregue" no mesmo pedido devolveria à montagem uma entrega que aconteceu.
+ */
+export function confirmadasPeloApp(rota: Pick<Rota, 'paradas' | 'excecoes'>): number {
+  return [...rota.paradas, ...(rota.excecoes ?? [])].filter(
+    (p) => (p.status === 'entregue' || p.status === 'insucesso') && !p.baixaNoPainel,
+  ).length;
+}

@@ -51,9 +51,15 @@ export function separarRotas<T extends { id: string } & Rota>(
   };
 }
 
-/** Quanto falta numa rota — o número que decide o texto do aviso de fechar. */
+/**
+ * Quanto falta numa rota — o número que decide o texto do aviso de fechar.
+ * Conta as EXCEÇÕES também: desde que o app as confirma na porta, fechar com
+ * uma exceção em aberto é fechar com uma entrega por fazer.
+ */
 export function paradasPorResolver(rota: Rota): number {
-  return rota.paradas.filter((p) => p.status !== 'entregue' && p.status !== 'insucesso').length;
+  return [...rota.paradas, ...(rota.excecoes ?? [])].filter(
+    (p) => p.status !== 'entregue' && p.status !== 'insucesso',
+  ).length;
 }
 
 /**
@@ -74,7 +80,7 @@ export const AVISO_ROTA_FECHADA =
   'Para registrar esta parada: feche a navegação, vá à aba "Fechadas" e toque em ' +
   '"↺ Reabrir rota". Depois confirme de novo.';
 
-/** Exceções (sem ponto) ainda sem baixa — o app não as confirma; o escritório sim. */
+/** Exceções (sem ponto) ainda em aberto — confirmadas na porta ou na baixa do escritório. */
 export function excecoesPorResolver(rota: Rota): number {
   return (rota.excecoes ?? []).filter((e) => e.status !== 'entregue' && e.status !== 'insucesso').length;
 }

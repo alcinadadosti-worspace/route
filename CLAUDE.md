@@ -35,6 +35,14 @@ grava a trilha de terra, fotografa a fachada e escreve como chegar — e isso fi
 não no pedido, valendo para toda entrega futura de qualquer motorista. Nenhuma plataforma
 comercial faz isso; elas assumem que o endereço existe.
 
+**Só o local confirmado em campo é verdade** (`statusMapeamento: 'mapeado'`). O endereço do
+romaneio fica velho — a cliente muda e o ERP não sabe —, então o ponto achado pelo endereço
+(`geocodificado`) serve para ordenar a rota, não para acreditar. A própria ENTREGA confirma o
+local: na porta, com "estou na porta" marcado no comprovante, o GPS vira o local da cliente
+(`localDaCliente.ts`). Por isso o app tem dois modos por rota — **própria** (o motorista escolhe a
+ordem e busca a cliente na porta) e **automatizada** (ordem, mapa e navegação do app), que só vale
+a pena com a maior parte dos locais confirmada.
+
 **Offline não é recurso, é premissa.** Confirmar entrega, mapear e navegar funcionam sem rede.
 O que exige rede (avisar cliente, re-rota, upload de foto) degrada em silêncio e retoma sozinho.
 
@@ -76,5 +84,8 @@ navegador estar rodando outra versão — não um bug no código.
 - **`allow create` no Storage não barra sobrescrita** — use `resource == null`.
 - `entregas` é imutável por regra: o que precisa ser gravado depois (recibo enviado, chegada)
   mora na **parada**, dentro do doc da rota.
+- Toda escrita de `paradas`/`excecoes` pelo app manda de volta a `versaoPainel` que viu; toda
+  transação do servidor na rota a avança (`comVersaoDoPainel`). É o que impede a escrita velha da
+  fila offline de apagar uma baixa do painel. Escrita nova na rota pelo app: use `versaoVista`.
 - O painel lê coleções inteiras. Com volume real de notas isso esgota a cota diária do Firestore
   — paginação é dívida com prazo, não melhoria.

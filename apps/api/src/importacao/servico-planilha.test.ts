@@ -323,6 +323,44 @@ test('revisão de endereço gera UM alerta por cliente, não um por nota', async
   }
 });
 
+test('endereço corrigido no ERP: a pista fica até a aba Decisões, e "manter" a tira', async () => {
+  // O motorista confirmou o local a 2 km do ponto da rua do romaneio; o
+  // escritório corrigiu o cadastro. A importação abre a revisão — e NÃO apaga
+  // a pista: é ela que diz à aba Decisões que o ponto já é o da casa nova
+  // (apagá-la ali convidava o "remapear", que jogava fora o local certo).
+  const repo = new RepositorioMemoria();
+  await repo.salvarCliente(
+    '7000943',
+    clienteDaLinhaRota({
+      coordenada: { lat: -10.1, lng: -36.4 },
+      statusMapeamento: 'mapeado',
+      mapeadoPor: 'motorista-1',
+      mapeadoEm: '2026-11-10T10:00:00Z',
+      pontoDoEndereco: { lat: -10.118, lng: -36.4 },
+    }),
+  );
+  // O mesmo endereço de sempre não mexe em nada.
+  await importarPlanilha('a.xlsx', xlsxDe([linhaRota({ CodigoPedido: '600000030' })]), repo);
+  assert.deepEqual((await repo.obterCliente('7000943'))!.pontoDoEndereco, { lat: -10.118, lng: -36.4 });
+
+  await importarPlanilha(
+    'b.xlsx',
+    xlsxDe([linhaRota({ LogradouroEntrega: 'RUA NOVA', CodigoPedido: '600000031', DataFaturamento: '21/07/2026' })]),
+    repo,
+  );
+  let cliente = (await repo.obterCliente('7000943'))!;
+  assert.deepEqual(cliente.pontoDoEndereco, { lat: -10.118, lng: -36.4 });
+  assert.deepEqual(cliente.coordenada, { lat: -10.1, lng: -36.4 });
+  assert.equal(cliente.enderecoEmRevisao?.logradouro, 'RUA DAS PALMEIRAS');
+
+  const r = await decidirMudancaEndereco(repo, '600000031', 'manter');
+  assert.ok(r.ok, JSON.stringify(r));
+  cliente = (await repo.obterCliente('7000943'))!;
+  assert.equal(cliente.pontoDoEndereco, null, 'atendida: sai da lista');
+  assert.deepEqual(cliente.coordenada, { lat: -10.1, lng: -36.4 }, 'o local confirmado fica');
+  assert.equal(cliente.statusMapeamento, 'mapeado');
+});
+
 test('cancelada NOVA é ignorada; cancelada JÁ IMPORTADA é apagada sozinha, com alerta', async () => {
   // Antes o já-importado só gerava "apague pela aba Pedidos" e seguia na
   // montagem até alguém lembrar. O usuário pediu que saia sozinho.

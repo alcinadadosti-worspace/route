@@ -1247,3 +1247,42 @@ button.ligacao.alvo-toque {
   margin-top: 12px;
   margin-bottom: 0;
 }
+
+/* O que os motoristas já ensinaram sobre onde as clientes moram (aba Clientes). */
+.locais-campo {
+  margin-bottom: 16px;
+}
+
+.locais-resumo {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.locais-barra {
+  height: 8px;
+  max-width: 420px;
+  margin: 8px 0;
+  border-radius: 999px;
+  background: var(--borda);
+  overflow: hidden;
+}
+
+.locais-barra span {
+  display: block;
+  height: 100%;
+  background: var(--verde-maq);
+}
+
+.locais-nota {
+  font-size: 0.85rem;
+  color: var(--texto-2);
+  max-width: 640px;
+}
+
+.locais-cidades,
+.locais-desatualizados {
+  margin-top: 10px;
+}

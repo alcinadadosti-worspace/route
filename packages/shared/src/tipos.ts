@@ -88,6 +88,16 @@ export interface Cliente {
    */
   pontoDescartado?: GeoPonto | null;
   /**
+   * Ponto que a busca pelo ENDEREÇO tinha dado (geocodificado) quando o
+   * motorista confirmou o local em campo. Fica para o escritório: se o local
+   * real cai longe dele, o endereço do romaneio está desatualizado — e é o
+   * ERP que precisa ser corrigido (ver `localDaCliente.ts`). Só nasce de ponto
+   * PRECISO: o aproximado é o centro do povoado, e longe dele não diz nada do
+   * endereço. Some quando o endereço muda (o ERP foi corrigido) ou quando o
+   * escritório dispensa. Ausente = nada a conferir.
+   */
+  pontoDoEndereco?: GeoPonto | null;
+  /**
    * Endereço que a busca paga já tentou e não achou. Cada clique em
    * "Localizar endereços" pagava de novo por todos eles; só se tenta outra
    * vez quando o endereço muda (`chave` diferente).
@@ -298,6 +308,13 @@ export interface ParadaRota {
    * motorista liga o "navegar e mapear" por aqui, sem depender do doc do cliente
    * estar no cache offline. Ausente em rotas antigas → o app recai no cliente. */
   precisaMapear?: boolean;
+  /**
+   * A entrega é num local escolhido pelo Admin Estoque para ESTE pedido (seção
+   * 8.4), e não na casa da cliente. A confirmação dessa entrega não pode virar
+   * o local da cliente — o GPS da porta é de outro lugar. Ausente em rotas
+   * antigas (= casa da cliente, o caso de quase todas).
+   */
+  entregaEmOutroLocal?: boolean;
   /** Quantidade física de produtos quando o pedido veio da PLANILHA (que não
    * traz a lista de itens) — sem isto o app do motorista diria "0 itens" na
    * porta do cliente. Ausente em rotas de pedidos importados por XML. */
@@ -380,6 +397,17 @@ export interface ExcecaoRota {
   itens?: ItemPedido[];
   status: StatusPedido;
   baixaNoPainel?: BaixaNoPainel;
+  /** Entrega no endereço escolhido pelo escritório (8.4) — ver `ParadaRota`. */
+  entregaEmOutroLocal?: boolean;
+  /**
+   * Campos da confirmação PELO APP — a exceção é confirmada na porta como
+   * qualquer parada (é justamente a cliente sem ponto, a que mais precisa que o
+   * motorista marque o local). Mesmo sentido dos campos de `ParadaRota`.
+   */
+  recebidoPor?: string | null;
+  confirmadaEm?: string | null;
+  avisadoEm?: string | null;
+  reciboEnviadoEm?: string | null;
 }
 
 /** `rotas/{rotaId}` — seção 7.3. */
@@ -416,6 +444,15 @@ export interface Rota {
   /** Recado do Admin Estoque ao motorista, impresso no rodapé de toda página
    * do PDF (ver `observacaoDaRota`). Ausente = sem observação. */
   observacao?: string;
+  /**
+   * Muda a cada escrita do SERVIDOR que mexe no que o app também escreve
+   * (paradas, exceções, status). O app manda de volta o valor que viu; as
+   * rules não deixam o app mudá-lo. Uma escrita velha da fila offline — feita
+   * antes de uma baixa no painel e sincronizada depois — chega com o valor
+   * antigo e é RECUSADA, em vez de regravar o array inteiro por cima da baixa.
+   * Ver `comVersaoDoPainel` na API. Ausente em rotas antigas.
+   */
+  versaoPainel?: number;
 }
 
 /** `usuarios/{uid}` — espelho de perfil para listagens (seção 7.6). */

@@ -24,8 +24,9 @@ import { localizarEnderecos } from './importacao/geocodificacao-lote.js';
 import { removerPedido, removerRota } from './rotas/remover.js';
 import { alterarLiberacao } from './rotas/liberacao.js';
 import { reconciliarComEntregas, sinalDeConfirmacaoPerdida } from './rotas/reconciliar.js';
+import { dispensarEnderecoDesatualizado } from './importacao/endereco-desatualizado.js';
 import { darBaixa } from './rotas/baixa.js';
-import { agruparPorRegiao, type BaixaPedida } from '@rota/shared';
+import { agruparPorRegiao, diaEmAlagoas, type BaixaPedida } from '@rota/shared';
 import { FORMATO_PEDIDO_ID, FORMATO_ROTA_ID } from './rotas/comum.js';
 import { calcularProdutividade, validarJanela } from './produtividade.js';
 import { previaDeRota, type EntradaPrevia } from './rotas/previa.js';
@@ -101,6 +102,8 @@ export async function criarApp({
    * (ver `sinalDeConfirmacaoPerdida`). Na memória do processo: reiniciar a API
    * custa uma conferência por rota, não mais. */
   const conferidaSemFalta = new Map<string, string>();
+  /** Última conferência das rotas FECHADAS recentes (ver o acompanhamento). */
+  let fechadasConferidasEm = 0;
 
   // CORS: com `ORIGENS_PERMITIDAS` (lista separada por vírgula) só os PWAs
   // conhecidos passam — mesmo endurecimento já aplicado ao bucket do Storage.
@@ -445,6 +448,20 @@ export async function criarApp({
     return resultado.cliente;
   });
 
+  // O escritório viu o endereço que o motorista achou desatualizado (corrigiu
+  // no ERP, ou o ponto da busca é que estava errado): sai da lista.
+  app.post(
+    '/api/clientes/:clienteId/endereco-conferido',
+    { config: { papeis: ESCRITORIO } },
+    async (req, reply) => {
+      const { clienteId } = req.params as { clienteId: string };
+      if (!ID_DE_CLIENTE.test(clienteId)) return reply.code(404).send({ erro: 'Cliente não encontrado' });
+      const resultado = await dispensarEnderecoDesatualizado(repo, clienteId);
+      if (!resultado.ok) return reply.code(resultado.status).send({ erro: resultado.erro });
+      return { ok: true };
+    },
+  );
+
   // Pedido digitado à mão: a linha da folha copiada no painel.
   app.post('/api/pedidos/digitados', { config: { papeis: ESCRITORIO } }, async (req, reply) => {
     const resultado = await importarPedidoDigitado(repo, req.body, req.usuario?.uid ?? 'sem-autenticacao');
@@ -514,13 +531,32 @@ export async function criarApp({
    */
   app.get('/api/acompanhamento', { config: { papeis: ESCRITORIO } }, async () => {
     let abertas = await repo.rotasAbertas();
+    // Rota FECHADA com parada ainda "em rota" também é conferida — a cada 10
+    // min, não a cada volta de 20 s (cota do Firestore). Acontece: o motorista
+    // fecha a rota sem sinal e, ao voltar a rede, as confirmações da fila são
+    // recusadas (o escritório mexeu na rota no meio) enquanto o fechamento
+    // passa. Só conferindo as abertas, essas paradas ficavam presas em "em
+    // rota" para sempre — e o escritório dava baixa "não entregue" em
+    // mercadoria entregue. O registro de entrega, que vai à parte, está lá.
+    let conferir = abertas;
+    if (Date.now() - fechadasConferidasEm > 10 * 60_000) {
+      fechadasConferidasEm = Date.now();
+      const desde = diaEmAlagoas(new Date(Date.now() - 2 * 86_400_000));
+      const fechadas = (await repo.rotasDesde(desde)).filter(
+        (r) => r.status === 'concluida' && [...r.paradas, ...(r.excecoes ?? [])].some((p) => p.status === 'em_rota'),
+      );
+      conferir = [...abertas, ...fechadas];
+    }
     // Confirmação do app recusada em bloco (ver rotas/reconciliar.ts). A
     // contagem é agregação (barata); só a rota com sinal é relida e corrigida,
     // e não de novo enquanto o estado for o da última conferência vazia.
     const comFalta = (
       await Promise.all(
-        abertas.map(async (r) => {
-          const assinatura = await sinalDeConfirmacaoPerdida(r.paradas, () => repo.contarEntregasDaRota(r.id));
+        conferir.map(async (r) => {
+          const assinatura = await sinalDeConfirmacaoPerdida(
+            [...r.paradas, ...(r.excecoes ?? [])],
+            () => repo.contarEntregasDaRota(r.id),
+          );
           return assinatura && conferidaSemFalta.get(r.id) !== assinatura ? { id: r.id, assinatura } : null;
         }),
       )

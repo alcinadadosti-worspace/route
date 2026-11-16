@@ -23,6 +23,7 @@ import type {
 } from './repositorio.js';
 import { clientesDaRota } from './repositorio.js';
 import { appFirebase } from '../firebase.js';
+import { comVersaoDoPainel } from '../rotas/versao-painel.js';
 
 /**
  * Persistência real no Firestore (Admin SDK — seção 6 da especificação).
@@ -396,6 +397,11 @@ class RepositorioFirestore implements Repositorio {
     return resposta.docs.map((d) => ({ ...(d.data() as Rota), id: d.id }));
   }
 
+  async rotasDesde(desde: string): Promise<Array<{ id: string } & Rota>> {
+    const resposta = await this.db.collection('rotas').where('data', '>=', desde).get();
+    return resposta.docs.map((d) => ({ ...(d.data() as Rota), id: d.id }));
+  }
+
   async apagarPosicao(rotaId: string): Promise<void> {
     await this.db.collection('posicoes').doc(rotaId).delete();
   }
@@ -471,7 +477,7 @@ class RepositorioFirestore implements Repositorio {
         },
       });
       if (escrita.gravar) {
-        if (escrita.rota) t.set(ref, escrita.rota);
+        if (escrita.rota) t.set(ref, comVersaoDoPainel(doc.data() as Rota, escrita.rota));
         else t.delete(ref);
         for (const [id, campos] of Object.entries(escrita.pedidos)) {
           t.update(this.pedidos.doc(id), campos);

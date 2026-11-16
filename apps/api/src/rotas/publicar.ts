@@ -144,10 +144,8 @@ export async function publicarRota(
     if (!cliente) {
       return { ok: false, status: 404, erro: `Cliente do pedido ${id} não encontrado` };
     }
-    const e =
-      pedido.usarEnderecoEntrega === true && pedido.enderecoEntrega
-        ? pedido.enderecoEntrega
-        : cliente.enderecoFiscal;
+    const outroLocal = pedido.usarEnderecoEntrega === true && !!pedido.enderecoEntrega;
+    const e = outroLocal ? pedido.enderecoEntrega! : cliente.enderecoFiscal;
     excecoes.push({
       pedidoId: id,
       numero: excecoes.length + 1,
@@ -164,6 +162,8 @@ export async function publicarRota(
         ? { quantidadeMateriais: pedido.quantidadeMateriais }
         : {}),
       ...(pedido.itens?.length ? { itens: pedido.itens } : {}),
+      // A porta dessa entrega não é a casa da cliente: não pode virar o local dela.
+      ...(outroLocal ? { entregaEmOutroLocal: true } : {}),
       status: 'em_rota',
     });
     statusLido[id] = pedido.status;
@@ -219,6 +219,8 @@ export async function publicarRota(
       kmDoCd: Math.round(metrosAcumulados / 100) / 10,
       status: 'em_rota',
       precisaMapear: c.precisaMapear,
+      // Só grava quando é verdade: a parada comum continua com a forma de sempre.
+      ...(c.entregaEmOutroLocal ? { entregaEmOutroLocal: true } : {}),
     };
   });
 
@@ -242,6 +244,10 @@ export async function publicarRota(
     publicadaEm: new Date().toISOString(),
     concluidaEm: null,
     ...(obs.observacao ? { observacao: obs.observacao } : {}),
+    // Nasce com a versão para o app SEMPRE ter o que mandar de volta: sem o
+    // campo no doc, a primeira escrita do servidor não teria como recusar a
+    // escrita velha da fila offline (ver `comVersaoDoPainel`).
+    versaoPainel: 0,
   };
 
   // Escrita atômica: grava a rota e move os pedidos para em_rota de uma vez, e

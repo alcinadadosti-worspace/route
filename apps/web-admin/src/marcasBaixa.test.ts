@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ParadaRota, ResultadoBaixa } from '@rota/shared';
-import { avisoDasMarcasTiradas, podarMarcasBaixa } from './marcasBaixa.js';
+import type { ParadaRota, ResultadoBaixa, Rota } from '@rota/shared';
+import { avisoDasMarcasTiradas, confirmadasPeloApp, podarMarcasBaixa } from './marcasBaixa.js';
 
 const parada = (pedidoId: string, nome: string, status: ParadaRota['status']) =>
   ({ pedidoId, nome, status }) as ParadaRota;
@@ -35,4 +35,17 @@ test('o aviso diz quem saiu, sem placeholder vazando', () => {
   const texto = avisoDasMarcasTiradas([{ nome: 'ANA' }, { nome: null }]);
   assert.match(texto, /^A marca de baixa saiu de: ANA, 1 parada\(s\) que saíram da rota\./);
   assert.doesNotMatch(texto, /undefined|null|\$\{/);
+});
+
+test('confirmadas pelo app: resolvidas sem a marca da baixa, exceções incluídas', () => {
+  const baixa = { em: '2026-11-16T10:00:00-03:00', por: 'admin' };
+  const rota = {
+    paradas: [
+      { status: 'entregue' },
+      { status: 'insucesso', baixaNoPainel: baixa },
+      { status: 'em_rota' },
+    ],
+    excecoes: [{ status: 'entregue' }],
+  } as unknown as Rota;
+  assert.equal(confirmadasPeloApp(rota), 2);
 });

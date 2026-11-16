@@ -5,15 +5,18 @@ import { listarClientes, listarPedidos, refazerPontoDoCliente } from '../api';
 import { FotoReferencia } from '../FotoReferencia';
 import { CompletarDados } from '../CompletarDados';
 import { confirmarDescarte } from '../alteracoesPendentes';
+import { LocaisEmCampo } from '../LocaisEmCampo';
 
 /** Status em que há um ponto para refazer (RF-23). */
 const TEM_PONTO = new Set(['mapeado', 'geocodificado', 'aproximado']);
 
+// Só o local confirmado em campo é verdade: o achado pelo endereço também é
+// provisório, porque o endereço do romaneio pode estar desatualizado.
 const ROTULO_MAPEAMENTO: Record<string, { texto: string; classe: string }> = {
-  nao_mapeado: { texto: 'Não mapeado', classe: 'pendente' },
-  aproximado: { texto: 'Aproximado (a mapear)', classe: 'pendente' },
-  geocodificado: { texto: 'Geocodificado', classe: '' },
-  mapeado: { texto: 'Mapeado', classe: 'pronto' },
+  nao_mapeado: { texto: 'Sem ponto (a confirmar)', classe: 'pendente' },
+  aproximado: { texto: 'Aproximado (a confirmar)', classe: 'pendente' },
+  geocodificado: { texto: 'Pelo endereço (a confirmar)', classe: '' },
+  mapeado: { texto: 'Confirmado em campo', classe: 'pronto' },
 };
 
 const ROTULO_STATUS_PEDIDO: Record<string, string> = {
@@ -102,6 +105,12 @@ export function Clientes() {
   return (
     <section className="cartao">
       <h2>Clientes</h2>
+      <LocaisEmCampo
+        clientes={clientes}
+        aoAtualizar={(id, campos) =>
+          setClientes((atual) => atual.map((x) => (x.id === id ? { ...x, ...campos } : x)))
+        }
+      />
       <BuscaNaBase clientesNaLista={clientes.length} />
       {clientes.length > 0 && (
         <input

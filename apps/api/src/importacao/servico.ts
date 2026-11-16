@@ -648,7 +648,13 @@ export async function decidirMudancaEndereco(
 
   if (escolha === 'manter') {
     const status: StatusPedido = cliente.coordenada ? 'pronto_para_rota' : 'pendente_de_mapeamento';
-    await repo.atualizarCliente(pedido.clienteId, { enderecoEmRevisao: null });
+    // O endereço que o motorista achou desatualizado foi corrigido no ERP — é
+    // o caso normal de "manter" com local confirmado em campo: a pendência do
+    // escritório está atendida, e a cliente sai da lista.
+    await repo.atualizarCliente(pedido.clienteId, {
+      enderecoEmRevisao: null,
+      ...(cliente.pontoDoEndereco ? { pontoDoEndereco: null } : {}),
+    });
     await liberarPedidosEmRevisao(repo, pedido.clienteId, status);
     return { ok: true, status };
   }
@@ -670,6 +676,7 @@ export async function decidirMudancaEndereco(
     enderecoEmRevisao: null,
     // O mesmo GPS do cadastro não pode voltar na próxima planilha.
     pontoDescartado: cliente.coordenada,
+    pontoDoEndereco: null,
   } satisfies Partial<Cliente>;
   const semPonto: Cliente = { ...cliente, ...limpeza };
   await repo.atualizarCliente(pedido.clienteId, limpeza);
@@ -810,6 +817,9 @@ export async function refazerPontoDoCliente(
     // "Refazer" é o Admin pedindo a busca de novo: uma marca antiga de "sem
     // resultado" não pode impedi-la.
     buscaSemResultado: null,
+    // O "endereço desatualizado" comparava com o local que acabou de ser
+    // descartado — não há mais o que conferir.
+    pontoDoEndereco: null,
   } satisfies Partial<Cliente>;
   await repo.atualizarCliente(clienteId, limpeza);
   if (cliente.trilhaAtivaId) await repo.atualizarTrilha(cliente.trilhaAtivaId, { ativa: false });

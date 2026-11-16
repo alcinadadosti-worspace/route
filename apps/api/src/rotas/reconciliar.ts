@@ -1,4 +1,4 @@
-import type { Entrega, ParadaRota, Pedido, Rota } from '@rota/shared';
+import type { Entrega, ExcecaoRota, ParadaRota, Pedido, Rota } from '@rota/shared';
 import { FORMATO_ROTA_ID } from './comum.js';
 import type { Repositorio } from '../db/repositorio.js';
 
@@ -44,6 +44,10 @@ export async function sinalDeConfirmacaoPerdida(
  *
  * Só mexe em parada ainda `em_rota`: o que já tem resultado (pelo app ou pela
  * baixa do painel) é histórico e não é reescrito.
+ *
+ * Vale também para as EXCEÇÕES: desde que o app as confirma na porta, a
+ * escrita delas pode ser recusada pelo mesmo motivo (e, enquanto as rules
+ * novas não forem publicadas, é recusada sempre — é por aqui que entram).
  */
 export async function reconciliarComEntregas(
   repo: Repositorio,
@@ -59,7 +63,9 @@ export async function reconciliarComEntregas(
   }
 
   const r = await repo.transacaoNaRota<number>(rotaId, async (rota, ler) => {
-    const aplicar = rota.paradas.filter((p) => p.status === 'em_rota' && ultima.has(p.pedidoId));
+    const aplicar = [...rota.paradas, ...(rota.excecoes ?? [])].filter(
+      (p) => p.status === 'em_rota' && ultima.has(p.pedidoId),
+    );
     if (aplicar.length === 0) return { gravar: false, resultado: 0 };
     const lidos = await Promise.all(aplicar.map((p) => ler.pedido(p.pedidoId)));
 
@@ -74,17 +80,21 @@ export async function reconciliarComEntregas(
       if (pedido && pedido.status === 'em_rota' && pedido.rotaId === rotaId) pedidos[p.pedidoId] = { status };
     });
 
-    const paradas = rota.paradas.map((p) => {
+    const comResultado = <P extends ParadaRota | ExcecaoRota>(p: P): P => {
       const status = resolvidos.get(p.pedidoId);
       if (!status) return p;
       const e = ultima.get(p.pedidoId)!;
       return { ...p, status, confirmadaEm: e.confirmadaEm, recebidoPor: e.recebidoPor ?? p.recebidoPor ?? null };
-    });
-    const todas = [...paradas, ...(rota.excecoes ?? [])];
+    };
+    const paradas = rota.paradas.map(comResultado);
+    // Rota sem exceções continua sem o campo.
+    const excecoes = rota.excecoes ? rota.excecoes.map(comResultado) : undefined;
+    const todas = [...paradas, ...(excecoes ?? [])];
     const acabou = todas.every((p) => p.status === 'entregue' || p.status === 'insucesso');
     const nova: Rota = {
       ...rota,
       paradas,
+      ...(excecoes ? { excecoes } : {}),
       status: rota.status === 'concluida' || acabou ? 'concluida' : 'em_execucao',
       concluidaEm: rota.concluidaEm ?? (acabou ? new Date().toISOString() : null),
     };

@@ -1,7 +1,8 @@
 import { Girando } from '../Carregando';
 import { useEffect, useState } from 'react';
 import type { Cliente, EnderecoFiscal, GeoPonto, Pedido } from '@rota/shared';
-import { aguardandoEscolhaDeModo, quantidadeDeItens, retiradaDuvidosa } from '@rota/shared';
+import { aguardandoEscolhaDeModo, enderecoDesatualizadoM, quantidadeDeItens, retiradaDuvidosa } from '@rota/shared';
+import { diaDoInstante, numeroPtBr } from '../formatos';
 import {
   decidirEnderecoEntrega,
   decidirModoEntrega,
@@ -345,6 +346,17 @@ function CartaoMudancaEndereco({
               {cliente ? DESCRICAO_PONTO[cliente.statusMapeamento] : 'cliente não carregado'}
               {cliente?.trilhaAtivaId ? ' · com trilha aprendida' : ''}
             </div>
+            {/* O motorista JÁ achou a casa nova: o ponto atual não é do endereço
+                antigo, é o local certo — e a mudança no ERP é a correção que o
+                escritório fez. "Refazer o ponto" aqui jogaria fora o local certo. */}
+            {cliente && enderecoDesatualizadoM(cliente) != null && (
+              <div className="alerta">
+                📍 O motorista confirmou o local em campo em {diaDoInstante(cliente.mapeadoEm, true)},{' '}
+                a {numeroPtBr(enderecoDesatualizadoM(cliente)! / 1000)} km deste endereço antigo — o
+                ponto atual já é a casa onde ela mora. Se o endereço novo é dessa casa, escolha{' '}
+                <strong>o ponto atual continua valendo</strong>.
+              </div>
+            )}
           </div>
         </div>
         <div className="decisao-opcao">

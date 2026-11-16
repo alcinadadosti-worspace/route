@@ -19,15 +19,24 @@ import { redimensionarFoto } from './servicoFotos';
 export function Comprovante({
   resultado,
   nomeCliente,
+  localAConfirmar = false,
   aoConfirmar,
   aoCancelar,
 }: {
   resultado: ResultadoEntrega;
   nomeCliente: string;
-  aoConfirmar: (dados: { recebidoPor: string | null; foto: Blob | null }) => void;
+  /**
+   * O local desta cliente ainda não foi confirmado em campo: a entrega vai
+   * marcá-lo com o GPS de agora. A caixa vem MARCADA — o normal é estar na
+   * porta —, e desmarcar é o caminho de quem confirma de longe (do caminhão,
+   * no fim do dia): pin errado fica gravado para sempre.
+   */
+  localAConfirmar?: boolean;
+  aoConfirmar: (dados: { recebidoPor: string | null; foto: Blob | null; marcarLocal: boolean }) => void;
   aoCancelar: () => void;
 }) {
   const [recebidoPor, setRecebidoPor] = useState('');
+  const [marcarLocal, setMarcarLocal] = useState(true);
   const [foto, setFoto] = useState<Blob | null>(null);
   const [preparandoFoto, setPreparandoFoto] = useState(false);
   const [erroFoto, setErroFoto] = useState(false);
@@ -89,11 +98,35 @@ export function Comprovante({
         <div className="comprovante-dica">⚠ Não deu para preparar a foto — tente de novo</div>
       )}
 
+      {entregue && localAConfirmar && (
+        <label className="comprovante-local">
+          <input
+            type="checkbox"
+            checked={marcarLocal}
+            onChange={(e) => setMarcarLocal(e.target.checked)}
+          />
+          <span>
+            📍 Estou na porta de {primeiroNome(nomeCliente)} — marcar este local no mapa
+            <small>
+              {marcarLocal
+                ? 'O app aprende onde ela mora e usa nas próximas rotas.'
+                : 'Sem marcar: o local continua a confirmar na próxima entrega.'}
+            </small>
+          </span>
+        </label>
+      )}
+
       <div className="comprovante-acoes">
         <button
           className="confirmar"
           disabled={preparandoFoto}
-          onClick={() => aoConfirmar({ recebidoPor: recebidoPor.trim() || null, foto })}
+          onClick={() =>
+            aoConfirmar({
+              recebidoPor: recebidoPor.trim() || null,
+              foto,
+              marcarLocal: entregue && localAConfirmar && marcarLocal,
+            })
+          }
         >
           ✔ {entregue ? 'Confirmar entrega' : 'Registrar insucesso'}
         </button>

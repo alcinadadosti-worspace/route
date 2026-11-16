@@ -1,10 +1,10 @@
 import { collection, doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
-import type { GeoPonto, ParadaRota, ResultadoEntrega, Rota } from '@rota/shared';
+import type { ExcecaoRota, GeoPonto, LeituraDoLocal, ParadaRota, ResultadoEntrega, Rota } from '@rota/shared';
 import { db } from './firebase';
 import { descartarComprovanteGuardado } from './servicoFotos';
 import type { FalhaDeSincronizacao, TipoDeFalha } from './falhaSync';
-import { aplicarRemendos, anotarRemendo, type CamposDeCampo, type Remendo } from './remendos';
-import { montarEntrega, paradasComResultado, PRECISAO_MAXIMA_CONFIRMACAO_M } from './registroEntrega';
+import { aplicarRemendosNaRota, anotarRemendo, type CamposDeCampo, type Remendo } from './remendos';
+import { montarEntrega, resultadoNaRota, PRECISAO_MAXIMA_CONFIRMACAO_M } from './registroEntrega';
 
 export { PRECISAO_MAXIMA_CONFIRMACAO_M };
 
@@ -41,15 +41,35 @@ function falhou(rotaId: string, tipo: TipoDeFalha, erro: unknown): void {
  * escrita do array — e a checagem "esta parada já foi resolvida?", que no
  * array cru da tela ainda não enxerga a confirmação de milissegundos atrás.
  */
-export function paradasEfetivas(rota: { id: string } & Pick<Rota, 'paradas'>): ParadaRota[] {
-  const { paradas, restantes } = aplicarRemendos(
+export function paradasEfetivas(rota: { id: string } & Pick<Rota, 'paradas' | 'excecoes'>): ParadaRota[] {
+  return efetivasDaRota(rota).paradas;
+}
+
+/** Paradas E exceções como o app as gravou por último (ver `paradasEfetivas`). */
+export function efetivasDaRota(rota: { id: string } & Pick<Rota, 'paradas' | 'excecoes'>): {
+  paradas: ParadaRota[];
+  excecoes: ExcecaoRota[];
+} {
+  const { paradas, excecoes, restantes } = aplicarRemendosNaRota(
     rota.paradas,
+    rota.excecoes ?? [],
     remendosPorRota.get(rota.id) ?? new Map(),
     Date.now(),
   );
   if (restantes.size > 0) remendosPorRota.set(rota.id, restantes);
   else remendosPorRota.delete(rota.id);
-  return paradas;
+  return { paradas, excecoes };
+}
+
+/**
+ * A versão do painel que esta cópia da rota viu, para ir JUNTO de toda escrita
+ * das paradas. Não muda nada no servidor quando bate; quando o servidor já
+ * avançou (baixa, remoção), a escrita "muda" o campo e as rules a recusam —
+ * era a escrita velha da fila offline regravando as paradas por cima da baixa.
+ * Rota antiga sem o campo: não manda nada (as rules recusariam o campo novo).
+ */
+function versaoVista(rota: Pick<Rota, 'versaoPainel'>): { versaoPainel?: number } {
+  return rota.versaoPainel !== undefined ? { versaoPainel: rota.versaoPainel } : {};
 }
 
 function anotar(rotaId: string, pedidoId: string, campos: CamposDeCampo): void {
@@ -96,25 +116,31 @@ export function registrarResultado(
     fotoGuardada: boolean;
   },
 ): void {
-  const efetivas = paradasEfetivas(rota);
-  const parada = efetivas.find((p) => p.pedidoId === pedidoId);
+  const efetivas = efetivasDaRota(rota);
+  const parada = [...efetivas.paradas, ...efetivas.excecoes].find((p) => p.pedidoId === pedidoId);
   if (!parada) return;
   const confirmadaEm = new Date().toISOString();
-  const { paradas, statusRota, statusPedido, campos } = paradasComResultado(
-    efetivas,
+  const aplicado = resultadoNaRota(
+    efetivas.paradas,
+    efetivas.excecoes,
     pedidoId,
     resultado,
-    rota.excecoes ?? [],
     registro.recebidoPor,
     confirmadaEm,
   );
+  if (!aplicado) return;
+  const { paradas, excecoes, naExcecao, statusRota, statusPedido, campos } = aplicado;
   anotar(rota.id, pedidoId, campos);
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'rotas', rota.id), {
     paradas,
+    // Só quando a confirmada é uma exceção: o resto das escritas continua
+    // passando também pelas rules antigas, que não conhecem o campo.
+    ...(naExcecao ? { excecoes } : {}),
     status: statusRota,
     concluidaEm: statusRota === 'concluida' ? confirmadaEm : null,
+    ...versaoVista(rota),
   });
   batch.update(doc(db, 'pedidos', pedidoId), { status: statusPedido });
   batch.commit().catch((erro) => falhou(rota.id, 'confirmacao', erro));
@@ -149,9 +175,17 @@ function gravarCamposDaParada(
   campos: CamposDeCampo,
   tipo: TipoDeFalha,
 ): void {
-  const paradas = paradasEfetivas(rota).map((p) => (p.pedidoId === pedidoId ? { ...p, ...campos } : p));
+  const efetivas = efetivasDaRota(rota);
+  const naExcecao =
+    !efetivas.paradas.some((p) => p.pedidoId === pedidoId) &&
+    efetivas.excecoes.some((e) => e.pedidoId === pedidoId);
+  const dados = naExcecao
+    ? { excecoes: efetivas.excecoes.map((e) => (e.pedidoId === pedidoId ? { ...e, ...campos } : e)) }
+    : { paradas: efetivas.paradas.map((p) => (p.pedidoId === pedidoId ? { ...p, ...campos } : p)) };
   anotar(rota.id, pedidoId, campos);
-  updateDoc(doc(db, 'rotas', rota.id), { paradas }).catch((erro) => falhou(rota.id, tipo, erro));
+  updateDoc(doc(db, 'rotas', rota.id), { ...dados, ...versaoVista(rota) }).catch((erro) =>
+    falhou(rota.id, tipo, erro),
+  );
 }
 
 /**
@@ -192,10 +226,16 @@ export function registrarAviso(rota: { id: string } & Rota, pedidoId: string): v
  * Vai pela fila offline como o resto: fechar a rota sem sinal, no fim da linha,
  * é o caso NORMAL aqui, não a exceção.
  */
-export function fecharRota(rotaId: string): void {
-  updateDoc(doc(db, 'rotas', rotaId), {
+export function fecharRota(rota: { id: string } & Pick<Rota, 'versaoPainel'>): void {
+  // Com a versão que viu, como toda escrita de paradas: fechar sem sinal depois
+  // de confirmações que o servidor vai recusar (o escritório mexeu na rota no
+  // meio) deixava a rota FECHADA com paradas presas em "em rota" — e rota
+  // fechada sai da conferência do acompanhamento. Recusado o fechamento, ela
+  // continua aberta e a reconciliação devolve as confirmações.
+  updateDoc(doc(db, 'rotas', rota.id), {
     status: 'concluida',
     concluidaEm: new Date().toISOString(),
+    ...versaoVista(rota),
   }).catch((erro) => console.error('Falha ao fechar a rota', erro));
 }
 
@@ -204,9 +244,9 @@ export function fecharRota(rotaId: string): void {
  * engano com paradas por entregar, o motorista não teria como voltar a
  * entregá-las — e as regras já permitem `em_execucao`.
  */
-export function reabrirRota(rotaId: string): void {
-  updateDoc(doc(db, 'rotas', rotaId), { status: 'em_execucao', concluidaEm: null }).catch((erro) =>
-    console.error('Falha ao reabrir a rota', erro),
+export function reabrirRota(rota: { id: string } & Pick<Rota, 'versaoPainel'>): void {
+  updateDoc(doc(db, 'rotas', rota.id), { status: 'em_execucao', concluidaEm: null, ...versaoVista(rota) }).catch(
+    (erro) => console.error('Falha ao reabrir a rota', erro),
   );
 }
 
@@ -215,22 +255,40 @@ export function reabrirRota(rotaId: string): void {
  * chama decide o que fazer sem posição. É a leitura da guarda de distância, e
  * a mesma vai para o registro de entrega (sem segunda espera).
  */
-export function posicaoAtual(): Promise<GeoPonto | null> {
+export async function posicaoAtual(): Promise<GeoPonto | null> {
+  return posicaoDaLeitura(await leituraAtual());
+}
+
+/**
+ * A leitura como posição de REGISTRO. Leitura imprecisa é "sem posição": ela
+ * gerava o falso "você está a 1,8 km do ponto" na guarda e ia para o registro
+ * de entrega, onde o painel a mostra como prova ("ausente a 3 km da porta").
+ * As rules só guardam lat/lng — a precisão não teria onde ficar.
+ */
+export function posicaoDaLeitura(leitura: LeituraDoLocal | null): GeoPonto | null {
+  return leitura && leitura.precisaoM <= PRECISAO_MAXIMA_CONFIRMACAO_M
+    ? { lat: leitura.lat, lng: leitura.lng }
+    : null;
+}
+
+/**
+ * Leitura de agora COM a precisão e a hora — quem decide se ela marca o local
+ * da cliente precisa das duas (`decidirLocalDaEntrega`). `maximumAge` curto:
+ * uma leitura de 30 s atrás, com o caminhão andando, é de outra rua.
+ */
+export function leituraAtual(): Promise<LeituraDoLocal | null> {
   return new Promise((resolve) => {
     if (!navigator.geolocation) return resolve(null);
     navigator.geolocation.getCurrentPosition(
-      // Leitura imprecisa é "sem posição": ela gerava o falso "você está a
-      // 1,8 km do ponto" na guarda e ia para o registro de entrega, onde o
-      // painel a mostra como prova ("ausente a 3 km da porta"). As rules só
-      // guardam lat/lng — a precisão não teria onde ficar.
       (p) =>
-        resolve(
-          p.coords.accuracy <= PRECISAO_MAXIMA_CONFIRMACAO_M
-            ? { lat: p.coords.latitude, lng: p.coords.longitude }
-            : null,
-        ),
+        resolve({
+          lat: p.coords.latitude,
+          lng: p.coords.longitude,
+          precisaoM: p.coords.accuracy,
+          t: p.timestamp,
+        }),
       () => resolve(null),
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 30000 },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 10000 },
     );
   });
 }

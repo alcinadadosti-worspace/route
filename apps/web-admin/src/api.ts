@@ -296,6 +296,11 @@ export async function refazerPontoDoCliente(clienteId: string): Promise<{ status
   return post(`${BASE}/api/clientes/${encodeURIComponent(clienteId)}/refazer-ponto`, {});
 }
 
+/** Tira a cliente da lista de "endereço desatualizado" (corrigido no ERP). */
+export async function dispensarEnderecoDesatualizado(clienteId: string): Promise<{ ok: true }> {
+  return post(`${BASE}/api/clientes/${encodeURIComponent(clienteId)}/endereco-conferido`, {});
+}
+
 /** O que o Admin Estoque acrescenta ao cliente do romaneio fora da base. Corpo
  * vazio = "não tenho mais dados" (só tira o cliente da lista). */
 export interface DadosDoCliente {

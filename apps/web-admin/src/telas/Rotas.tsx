@@ -47,7 +47,7 @@ import { FotoReferencia } from '../FotoReferencia';
 import { comObservacao, montarRoteiro, observacaoAoBaixar } from '../roteiro';
 import { baixarPdfRoteiro, preCarregarPdf } from '../roteiroPdf';
 import { alternarGrupo, estadoDoGrupo, gruposNoPainel } from '../selecaoCidades';
-import { avisoDasMarcasTiradas, podarMarcasBaixa } from '../marcasBaixa';
+import { avisoDasMarcasTiradas, confirmadasPeloApp, podarMarcasBaixa } from '../marcasBaixa';
 import { criarOrdemDasLeituras } from '../ordemDasLeituras';
 import { diaDoInstante, numeroPtBr } from '../formatos';
 import { ForaDaMontagem } from './ForaDaMontagem';
@@ -805,10 +805,16 @@ export function Rotas() {
     }));
     if (baixas.length === 0) return;
     const naoEntregues = baixas.filter((b) => b.resultado === 'nao_entregue').length;
+    const peloApp = confirmadasPeloApp(r);
     if (
       !window.confirm(
         `Registrar a baixa de ${baixas.length} parada(s) da rota ${r.id}?\n\n` +
           `${baixas.length - naoEntregues} entregue(s) · ${naoEntregues} não entregue(s).\n\n` +
+          (peloApp > 0
+            ? `⚠ O motorista já confirmou ${peloApp} entrega(s) pelo APP nesta rota. O que ele ` +
+              'confirmou sem sinal pode ainda não ter chegado: se ele está usando o app, deixe a ' +
+              'baixa só para o que ele não vai confirmar.\n\n'
+            : '') +
           'O que não foi entregue volta para a Montagem de rota, marcado como "voltou da rota". ' +
           'A baixa registrada não se desfaz.',
       )
@@ -1221,8 +1227,11 @@ export function Rotas() {
                               })}
                               {/* Exceções: sem ponto no mapa, fora da ordem. Mesma
                                   baixa das paradas — também saíram no caminhão. */}
-                              {(r.excecoes ?? []).map((e, i) => (
-                                <tr key={e.pedidoId}>
+                              {(r.excecoes ?? []).map((e, i) => {
+                                const reg = entregasDaRota[e.pedidoId];
+                                return (
+                                <Fragment key={e.pedidoId}>
+                                <tr>
                                   <td className="mono">E{e.numero ?? i + 1}</td>
                                   <td>
                                     {e.nome}
@@ -1242,9 +1251,47 @@ export function Rotas() {
                                     )}
                                   </td>
                                 </tr>
-                              ))}
+                                {/* A exceção também é confirmada pelo app agora — e
+                                    é nela que o motorista marca o local de quem
+                                    não tinha ponto nenhum. */}
+                                {reg && (
+                                  <tr className="confirmacao">
+                                    <td />
+                                    <td colSpan={4}>
+                                      <strong>{ROTULO_RESULTADO[reg.resultado] ?? reg.resultado}</strong> às{' '}
+                                      {horaDe(reg.confirmadaEm)}
+                                      {reg.recebidoPor && (
+                                        <>
+                                          {' '}
+                                          · recebido por <strong>{reg.recebidoPor}</strong>
+                                        </>
+                                      )}
+                                      {reg.posicaoConfirmacao
+                                        ? ' · com posição do GPS'
+                                        : ' · sem posição (GPS indisponível na hora)'}
+                                      {e.reciboEnviadoEm && ` · recibo enviado ${horaDe(e.reciboEnviadoEm)}`}
+                                      {reg.comprovantePath && (
+                                        <div className="dossie-bloco" style={{ marginTop: 8 }}>
+                                          <FotoReferencia
+                                            caminho={reg.comprovantePath}
+                                            alt={`Comprovante da entrega de ${e.nome}`}
+                                          />
+                                        </div>
+                                      )}
+                                    </td>
+                                  </tr>
+                                )}
+                                </Fragment>
+                                );
+                              })}
                             </tbody>
                           </table>
+                          {Object.keys(marcasBaixa).length > 0 && confirmadasPeloApp(r) > 0 && (
+                            <div className="alerta">
+                              O motorista está confirmando esta rota pelo app ({confirmadasPeloApp(r)} já
+                              confirmada(s)). Dê baixa aqui só no que ele não for confirmar.
+                            </div>
+                          )}
                           {Object.keys(marcasBaixa).length > 0 && (
                             <div className="barra-rota">
                               <button className="primaria" disabled={baixando} onClick={() => void registrarBaixa(r)}>

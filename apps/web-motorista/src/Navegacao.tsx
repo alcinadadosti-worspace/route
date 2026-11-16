@@ -8,7 +8,9 @@ import {
   distanciaEmMetros,
   linkWhatsApp,
   mensagemDeChegada,
+  paradaPrecisaConfirmarLocal,
   paradaPrecisaMapear,
+  pontoDoEnderecoAntes,
   rumoEmGraus,
   telefoneDaParada,
   type ParametrosAviso,
@@ -81,7 +83,7 @@ export function Navegacao({
   aoResolver: (
     pedidoId: string,
     resultado: ResultadoEntrega,
-    comprovante?: { recebidoPor?: string | null; foto?: Blob | null },
+    comprovante?: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean },
     /** A leitura do `watchPosition` desta tela: vira a posição do registro
      * quando a confirmação não espera o GPS (destino "a mapear"). */
     leituraDaTela?: LeituraGps | null,
@@ -95,11 +97,25 @@ export function Navegacao({
   const cliente = dossie?.cliente ?? null;
   const trilha = dossie?.trilha ?? null;
   const telefone = telefoneDaParada(parada.telefone, cliente?.telefone);
-  const pinDoCliente = cliente?.coordenada ?? parada.coordenada;
-  // Destino sem ponto confiável (rural/aproximado) grava trilha e confirma pin em
-  // campo. Geocodificado (preciso) e já mapeado: navega até o pin e entrega, sem
-  // esse fluxo. Sem o doc do cliente (cache frio) vale a flag da rota publicada.
-  const precisaMapear = paradaPrecisaMapear(parada.precisaMapear, cliente?.statusMapeamento);
+  // Entrega no local escolhido pelo escritório (8.4) é ESSE ponto, não a casa
+  // da cliente: navegar até o pin dela levava ao lugar errado.
+  const pinDoCliente = parada.entregaEmOutroLocal
+    ? parada.coordenada
+    : (cliente?.coordenada ?? parada.coordenada);
+  // Destino sem ponto confiável (rural/aproximado) grava trilha sozinho e pede
+  // o pin no CHEGUEI — o caminho de terra que o mapa não tem. Sem o doc do
+  // cliente (cache frio) vale a flag da rota publicada.
+  const precisaMapear =
+    !parada.entregaEmOutroLocal && paradaPrecisaMapear(parada.precisaMapear, cliente?.statusMapeamento);
+  // Local ainda não confirmado em campo — também o urbano achado pelo endereço,
+  // que pode ser a casa antiga. Não chega sozinho no ponto (ver a chegada) e é
+  // marcado pela ENTREGA, no comprovante, pela mesma regra da lista: só
+  // entregue, só GPS bom. Não ganha o passo do pin: o pin obrigatório antes de
+  // qualquer resultado fazia o "não localizado" no endereço velho gravar o
+  // endereço velho como verdade.
+  const precisaConfirmar =
+    !parada.entregaEmOutroLocal &&
+    paradaPrecisaConfirmarLocal(parada.precisaMapear, cliente?.statusMapeamento);
 
   useWakeLock(true);
   const { leitura, erro: erroGps } = usePosicao(true);
@@ -169,18 +185,29 @@ export function Navegacao({
   }, [leitura, trilha, modoTrilha]);
 
   // Chegada (RF-18): raio de ~30 m ou toque manual em CHEGUEI.
+  //
+  // Local NÃO confirmado não chega sozinho: o pin é o ponto do ENDEREÇO, que
+  // pode ser a casa antiga. Chegar sozinho ali abria o passo do pin com o GPS
+  // daquela porta — e um toque apressado gravava a casa errada como verdade.
+  // Ali o app só avisa que este é o ponto do endereço; quem diz "cheguei" é ele.
   const [chegou, setChegou] = useState(false);
+  const [noPontoDoEndereco, setNoPontoDoEndereco] = useState(false);
   useEffect(() => {
     if (chegou || distanciaAoPin == null || !leitura) return;
     // Leitura de rede (±1–3 km) "dentro" do raio de 30 m é coincidência, não
     // chegada — a mesma régua do detector gravado (chegada.ts).
     if (leitura.precisaoM > PRECISAO_MAXIMA_CHEGADA_M) return;
     if (distanciaAoPin <= parametros.raioChegadaM) {
+      if (precisaConfirmar) {
+        if (!noPontoDoEndereco) navigator.vibrate?.(80);
+        setNoPontoDoEndereco(true);
+        return;
+      }
       setChegou(true);
       navigator.vibrate?.([120, 60, 120]);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [distanciaAoPin, chegou]);
+  }, [distanciaAoPin, chegou, precisaConfirmar]);
 
   /**
    * Chegada GRAVADA (seção 11.9) — diferente do `chegou` da tela: aquele é UI
@@ -339,17 +366,16 @@ export function Navegacao({
   }
 
   function confirmarPinAqui() {
-    confirmarPin(parada.clienteId, pinNoMapa, uid);
+    confirmarPin(parada.clienteId, pinNoMapa, uid, pontoDoEnderecoAntes(cliente));
     encerrarGravacao(true);
     setPinConfirmado(true);
   }
 
   /**
-   * Saída para quando o GPS não deu posição e o motorista não arrastou o pin:
-   * segue para a entrega SEM gravar pin. Confirmar aqui gravaria a coordenada
-   * aproximada do geocodificador com `statusMapeamento: 'mapeado'` — o ponto
-   * errado viraria definitivo e o app nunca mais pediria para mapear o cliente.
-   * Sem pin, ele continua 'aproximado' e é oferecido de novo na próxima visita.
+   * Saída SEMPRE à mão: sem GPS, ou porque não achou a casa ("não localizado")
+   * ou a cliente não estava. Confirmar o pin aqui gravaria como verdade um ponto
+   * que não é a casa dela — e o app nunca mais pediria para mapear. Sem pin, o
+   * local continua a confirmar e é pedido de novo na próxima visita.
    */
   function seguirSemPin() {
     encerrarGravacao(true);
@@ -366,7 +392,7 @@ export function Navegacao({
   const [comprovanteDe, setComprovanteDe] = useState<ResultadoEntrega | null>(null);
   async function resolver(
     resultado: ResultadoEntrega,
-    comprovante: { recebidoPor?: string | null; foto?: Blob | null } = {},
+    comprovante: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean } = {},
   ) {
     // ESPERA o resolver do pai (ele aguarda o GPS e pode abrir a guarda de
     // distância) e SÓ FECHA SE REGISTROU. Cancelar a guarda deixa o motorista
@@ -559,6 +585,13 @@ export function Navegacao({
           </a>
         )}
 
+        {!chegou && noPontoDoEndereco && (
+          <p className="nav-instrucao">
+            📍 Você está no ponto do ENDEREÇO do romaneio. Se a casa dela é aqui, toque CHEGUEI.
+            Se o endereço está desatualizado, siga até a casa certa e toque CHEGUEI lá — ao
+            confirmar a entrega, o app marca o local.
+          </p>
+        )}
         {!chegou && (
           <div className="nav-acoes">
             {!gravando && !precisaMapear && (
@@ -589,7 +622,10 @@ export function Navegacao({
                   </p>
                 )}
                 <button className="confirmar" onClick={confirmarPinAqui}>
-                  📍 Confirmar pin de entrega
+                  📍 Estou na porta dela — confirmar o pin
+                </button>
+                <button className="insucesso-botao" onClick={seguirSemPin}>
+                  Não achei a casa / ela não está — seguir sem marcar
                 </button>
               </>
             ) : (
@@ -654,8 +690,10 @@ export function Navegacao({
               <Comprovante
                 resultado={comprovanteAtual}
                 nomeCliente={parada.nome}
-                aoConfirmar={({ recebidoPor, foto }) =>
-                  void resolver(comprovanteAtual, { recebidoPor, foto })
+                // O local ainda a confirmar é marcado pela entrega, como na lista.
+                localAConfirmar={precisaConfirmar}
+                aoConfirmar={({ recebidoPor, foto, marcarLocal }) =>
+                  void resolver(comprovanteAtual, { recebidoPor, foto, marcarLocal })
                 }
                 aoCancelar={() => setComprovanteDe(null)}
               />

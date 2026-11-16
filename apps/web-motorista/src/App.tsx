@@ -14,9 +14,17 @@ import {
   paradaPrecisaMapear,
   quantidadeDeItens,
   telefoneDaParada,
+  decidirLocalDaEntrega,
+  localConfirmado,
+  leituraParaOLocal,
+  modoSugerido,
+  LIMIAR_ENDERECO_DESATUALIZADO_M,
   type GeoPonto,
   type ItemPedido,
+  type LeituraDoLocal,
+  type ModoDaRota,
   type ResultadoEntrega,
+  type UltimaMarcacao,
 } from '@rota/shared';
 import { Mapa } from './Mapa';
 import { LimiteDeErro } from './LimiteDeErro';
@@ -34,10 +42,11 @@ import { estiloMapa, type Tema } from './estiloMapa';
 import { tipoDeRede } from './mapaOffline';
 import {
   aoFalharSincronizacao,
+  efetivasDaRota,
   fecharRota,
+  leituraAtual,
   novoIdDeEntrega,
-  paradasEfetivas,
-  posicaoAtual,
+  posicaoDaLeitura,
   reabrirRota,
   registrarAviso,
   registrarRecibo,
@@ -45,13 +54,13 @@ import {
 } from './servicoEntrega';
 import {
   AVISO_ROTA_FECHADA,
-  excecoesPorResolver,
   paradasPorResolver,
   rotaAceitaConfirmacao,
   separarRotas,
   type AbaRota,
 } from './rotaAtiva';
-import { dispararProcessamento, ordemSugerida, reconciliarRota } from './servicoMapeamento';
+import { confirmarPin, dispararProcessamento, ordemSugerida, reconciliarRota } from './servicoMapeamento';
+import { buscarParadas, gravarModo, lerModo } from './modoRota';
 import {
   descartarComprovanteGuardado,
   guardarComprovante,
@@ -86,7 +95,17 @@ interface ParadaTela {
   cliente: string;
   endereco: string;
   telefone: string;
-  coordenada: GeoPonto;
+  /** Null = exceção: pedido sem ponto no mapa, confirmado na porta. */
+  coordenada: GeoPonto | null;
+  /** Pedido sem ponto (exceção do PDF): sem navegação, sem mapa — e é a
+   * cliente que MAIS precisa que o motorista marque o local. */
+  excecao: boolean;
+  /** O número do papel: "PARADA 07" ou "E2". */
+  rotulo: string;
+  /** Local confirmado em campo — o único que é verdade (`localDaCliente.ts`). */
+  localConfirmado: boolean;
+  /** Entrega no local escolhido pelo escritório (8.4), não na casa dela. */
+  entregaEmOutroLocal: boolean;
   /** Null = o pedido não diz quantos itens leva (romaneio do Boticário). */
   itens: number | null;
   volumes: number;
@@ -107,6 +126,12 @@ interface ParadaTela {
   numeroNota?: number;
   itensNota: ItemPedido[];
 }
+
+/** O que a última entrega ensinou ao app — fica na tela até ele dispensar. */
+type AvisoLocal =
+  | { tipo: 'marcado'; nome: string; precisaoM: number | null; distanciaDoEnderecoM: number | null }
+  | { tipo: 'divergente'; nome: string; distanciaM: number }
+  | { tipo: 'sem-gps'; nome: string };
 
 const ICONE_STATUS: Record<ParadaTela['status'], string> = {
   pendente: '●',
@@ -282,12 +307,18 @@ export function App() {
   const paradas: ParadaTela[] = useMemo(
     () =>
       rota
-        ? rota.paradas.map((p, i) => {
+        ? [
+          ...rota.paradas.map((p, i) => {
             const cliente = dossies[p.clienteId]?.cliente ?? null;
+            const ordem = p.numero ?? i + 1;
             return {
               // O número do PDF, gravado na publicação: a posição muda quando
               // um pedido cancelado sai do meio da rota.
-              ordem: p.numero ?? i + 1,
+              ordem,
+              rotulo: `PARADA ${String(ordem).padStart(2, '0')}`,
+              excecao: false,
+              localConfirmado: localConfirmado(cliente?.statusMapeamento),
+              entregaEmOutroLocal: p.entregaEmOutroLocal === true,
               cliente: p.nome,
               endereco: p.endereco,
               // O do cliente primeiro: o do romaneio sem telefone ganha um do
@@ -329,7 +360,50 @@ export function App() {
               recebidoPor: p.recebidoPor ?? null,
               confirmadaEm: p.confirmadaEm ?? null,
             };
-          })
+          }),
+          // As exceções — pedidos sem ponto — entram como cartões no FIM (sem
+          // mapa nem navegação). Antes ficavam numa lista à parte, "a baixa é no
+          // escritório"; agora o motorista as confirma na porta e o app aprende
+          // o local, que é exatamente o que falta a elas.
+          ...(rota.excecoes ?? []).map((e, i) => {
+            const cliente = dossies[e.clienteId]?.cliente ?? null;
+            const numero = e.numero ?? i + 1;
+            const confirmado = localConfirmado(cliente?.statusMapeamento);
+            return {
+              ordem: 1000 + numero,
+              rotulo: `E${numero}`,
+              excecao: true,
+              localConfirmado: confirmado,
+              entregaEmOutroLocal: e.entregaEmOutroLocal === true,
+              cliente: e.nome,
+              endereco: e.endereco,
+              telefone: telefoneDaParada(e.telefone, cliente?.telefone) ?? '',
+              coordenada: null,
+              itens: itensConhecidos(e) ? quantidadeDeItens(e) : null,
+              itensNota: e.itens ?? [],
+              numeroPedido: e.numeroPedido ?? null,
+              numeroNota: e.numeroNota,
+              volumes: e.volumes,
+              pesoKg: e.pesoBrutoKg,
+              status:
+                e.status === 'entregue'
+                  ? ('entregue' as const)
+                  : e.status === 'insucesso'
+                    ? ('insucesso' as const)
+                    : confirmado
+                      ? ('pendente' as const)
+                      : ('trilha' as const),
+              observacao: cliente?.observacoes || undefined,
+              fotoPath: cliente?.fotoReferenciaPath ?? undefined,
+              pedidoId: e.pedidoId,
+              clienteId: e.clienteId,
+              avisadoEm: e.avisadoEm ?? null,
+              reciboEnviadoEm: e.reciboEnviadoEm ?? null,
+              recebidoPor: e.recebidoPor ?? null,
+              confirmadaEm: e.confirmadaEm ?? null,
+            };
+          }),
+        ]
         : [],
     [rota, dossies],
   );
@@ -356,6 +430,51 @@ export function App() {
   const [ordemEstrada, setOrdemEstrada] = useState<string[] | null>(null);
   const [refinando, setRefinando] = useState(false);
   const [erroOrdem, setErroOrdem] = useState<string | null>(null);
+  /** Busca da porta (rota própria): nome, nº do pedido, nº da parada, rua. */
+  const [busca, setBusca] = useState('');
+  /** O que a última entrega ensinou ao app — o motorista dispensa. */
+  const [avisoLocal, setAvisoLocal] = useState<AvisoLocal | null>(null);
+  /** A última cliente cujo local foi marcado neste aparelho (`decidirLocalDaEntrega`). */
+  const ultimaMarcacaoRef = useRef<UltimaMarcacao | null>(null);
+
+  /**
+   * Rota PRÓPRIA ou AUTOMATIZADA, por rota. Sem escolha guardada, abre no modo
+   * sugerido pela fração de locais confirmados — calculado UMA vez, quando os
+   * dossiês chegam, e congelado: a fração sobe enquanto ele entrega, e a tela
+   * não pode trocar de modo sozinha no meio do trabalho.
+   */
+  const [modos, setModos] = useState<Record<string, ModoDaRota>>({});
+  const confirmadosNaRota = paradas.filter((p) => p.localConfirmado).length;
+  const dossiesProntos =
+    !!rota &&
+    [...rota.paradas, ...(rota.excecoes ?? [])].every((p) => p.clienteId in dossies);
+  useEffect(() => {
+    if (!rota || modos[rota.id]) return;
+    const guardado = lerModo(rota.id);
+    if (guardado) {
+      setModos((m) => ({ ...m, [rota.id]: guardado }));
+      return;
+    }
+    if (!dossiesProntos) return;
+    // Gravado, e não só no estado: o Android mata o PWA ao abrir o WhatsApp do
+    // recibo, e na volta a fração recalculada (mais locais confirmados) podia
+    // abrir a rota no OUTRO modo, no meio do trabalho.
+    const sugerido = modoSugerido(confirmadosNaRota, paradas.length);
+    gravarModo(rota.id, sugerido);
+    setModos((m) => ({ ...m, [rota.id]: sugerido }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rota?.id, dossiesProntos]);
+  const modo: ModoDaRota = (rota && modos[rota.id]) || 'propria';
+  function escolherModo(novo: ModoDaRota) {
+    if (!rota) return;
+    setModos((m) => ({ ...m, [rota.id]: novo }));
+    gravarModo(rota.id, novo);
+    // A ordem por proximidade e o foco no mapa são da automatizada.
+    setPorProximidade(false);
+    setOrdemEstrada(null);
+    setErroOrdem(null);
+    setParadaFocada(null);
+  }
 
   /**
    * Fechar é decisão dele, a qualquer momento — mas com o número na frente:
@@ -364,19 +483,17 @@ export function App() {
    */
   function fechar() {
     if (!rota) return;
+    // Exceções contam junto: o app as confirma na porta desde que o motorista
+    // passou a ensinar o local de quem não tem ponto.
     const faltam = paradasPorResolver(rota);
-    const excecoes = excecoesPorResolver(rota);
     const texto =
       faltam > 0
-        ? `Fechar a rota com ${faltam} parada(s) POR ENTREGAR?\n\n` +
+        ? `Fechar a rota com ${faltam} entrega(s) POR FAZER?\n\n` +
           'Elas ficam sem registro de entrega e o Admin Estoque vai ter de resolver. ' +
           'A rota vai para o histórico — você pode reabrir depois, se foi engano.'
-        : excecoes > 0
-          ? `Fechar a rota? As paradas foram resolvidas; as ${excecoes} exceção(ões) sem ponto ` +
-            'recebem a baixa no escritório — diga lá o que foi entregue.'
-          : 'Fechar a rota? Tudo foi resolvido. Ela vai para o histórico, na aba Fechadas.';
+        : 'Fechar a rota? Tudo foi resolvido. Ela vai para o histórico, na aba Fechadas.';
     if (!window.confirm(texto)) return;
-    fecharRota(rota.id);
+    fecharRota(rota);
     setAbaRota('fechadas');
     setRotaEscolhidaId(rota.id);
   }
@@ -384,7 +501,7 @@ export function App() {
   function reabrir() {
     if (!rota) return;
     if (!window.confirm('Reabrir esta rota e voltar a entregar?')) return;
-    reabrirRota(rota.id);
+    reabrirRota(rota);
     setAbaRota('abertas');
     setRotaEscolhidaId(rota.id);
   }
@@ -409,13 +526,15 @@ export function App() {
   async function resolver(
     pedidoId: string | undefined,
     resultado: ResultadoEntrega,
-    comprovante: { recebidoPor?: string | null; foto?: Blob | null } = {},
+    comprovante: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean } = {},
     leituraDaTela: LeituraGps | null = null,
   ): Promise<boolean> {
     if (!rota || !pedidoId || !usuario) return false;
     // Paradas EFETIVAS: a confirmação de milissegundos atrás ainda não voltou
-    // no snapshot da tela (ver `remendos.ts`).
-    const parada = paradasEfetivas(rota).find((p) => p.pedidoId === pedidoId);
+    // no snapshot da tela (ver `remendos.ts`). Exceções também — o app as
+    // confirma na porta.
+    const efetivas = efetivasDaRota(rota);
+    const parada = [...efetivas.paradas, ...efetivas.excecoes].find((p) => p.pedidoId === pedidoId);
     if (!parada) return false;
     // Parada já resolvida não gera segunda entrega (proteção contra toque
     // duplo) — mas conta como "feito": quem chamou pode fechar a tela.
@@ -437,37 +556,59 @@ export function App() {
     // "unhandled rejection" enquanto a guarda de distância espera o GPS.
     gravandoFoto?.catch(() => undefined);
     let fotoNoRegistro = false;
+    const tela = paradas.find((pt) => pt.pedidoId === pedidoId);
+    const cliente = dossies[parada.clienteId]?.cliente ?? null;
     try {
       // Destino "a mapear" tem pin sabidamente grosseiro (aproximado no
       // município): cobrar distância dele seria alarme falso em toda entrega.
-      const pinConfiavel =
-        paradas.find((pt) => pt.pedidoId === pedidoId)?.status !== 'trilha';
-      // Posição do REGISTRO. Sem guarda (destino "a mapear") não há espera de
-      // GPS — e não ganha uma: vale a leitura que a tela já tem, se recente.
+      // Exceção não tem ponto nenhum.
+      const pinConfiavel = tela?.status !== 'trilha' && tela?.coordenada != null;
+      // Esta entrega vai ensinar o local da cliente?
+      const vaiMarcar =
+        resultado === 'entregue' &&
+        comprovante.marcarLocal === true &&
+        !tela?.localConfirmado &&
+        !tela?.entregaEmOutroLocal;
+      // As leituras da PORTA, guardadas antes de o comprovante fechar.
+      const leiturasDaPorta = leiturasDaPortaDe(pedidoId);
+      // Posição do REGISTRO. Sem guarda (destino "a mapear", exceção) não há
+      // espera de GPS — e não ganha uma, nem para marcar o local: o local é
+      // aprendido DEPOIS do registro. Esperar aqui reabria a janela em que o
+      // Android mata o app (WhatsApp do recibo) e a entrega não era registrada.
       let posicao = posicaoParaRegistro(leituraDaTela ?? posicaoLista, Date.now());
+      let lida: LeituraDoLocal | null = null;
       if (pinConfiavel) {
-        const lida = await posicaoAtual();
+        lida = await leituraAtual();
         // A MESMA leitura da guarda vai para o registro. Antes ele lia o GPS de
         // novo DEPOIS de gravar a rota (até 8 s), e o app morto nessa janela —
         // o Android mata o PWA ao abrir o WhatsApp do recibo — perdia o registro.
-        posicao = lida ?? posicao;
+        posicao = posicaoDaLeitura(lida) ?? posicao;
+      }
+      if (pinConfiavel) {
         // Pin confirmado em campo manda sobre a coordenada da publicação — a
         // MESMA precedência da navegação e do mapa. Medir contra o pin velho
         // acusaria distância errada justamente no cliente recém-corrigido.
-        const referencia =
-          dossies[parada.clienteId]?.cliente?.coordenada ?? parada.coordenada;
-        const distancia = lida ? distanciaEmMetros(lida, referencia) : null;
+        // Entrega no local do escritório (8.4): mede contra ESSE ponto.
+        const referencia = tela!.entregaEmOutroLocal
+          ? tela!.coordenada!
+          : (cliente?.coordenada ?? tela!.coordenada!);
+        const lidaBoa = posicaoDaLeitura(lida);
+        const distancia = lidaBoa ? distanciaEmMetros(lidaBoa, referencia) : null;
         if (distancia != null && distancia > LIMIAR_GUARDA_M) {
           const acao =
             resultado === 'entregue' ? 'Confirmar a entrega' : 'Registrar o insucesso';
-          if (
-            !window.confirm(
-              `Você está a ${formatarDistancia(distancia)} do ponto deste cliente.\n\n` +
-                `${acao} mesmo assim?`,
-            )
-          ) {
-            return false;
-          }
+          // Longe do ponto de um local AINDA NÃO confirmado é, muitas vezes, o
+          // endereço velho — e esta entrega é justamente o que o corrige. Mas é
+          // também o cartão ERRADO (a outra Maria): a pergunta leva o nome, para
+          // ele conferir em vez de só aceitar.
+          const nome = tela?.cliente ?? parada.nome;
+          const texto = vaiMarcar
+            ? `Você está a ${formatarDistancia(distancia)} do endereço de ${nome} no romaneio.\n\n` +
+              `Você está mesmo na porta de ${nome}? Se ela mora AQUI, o endereço dela está ` +
+              `desatualizado — ao confirmar, este passa a ser o local dela no mapa.\n\n${acao}?`
+            : `Você está a ${formatarDistancia(distancia)} do ponto deste cliente.\n\n` +
+              `${acao} mesmo assim?`;
+          if (!window.confirm(texto)) return false;
         }
       }
       // Estourado o prazo, a entrega segue SEM foto e o motorista é avisado:
@@ -475,10 +616,13 @@ export function App() {
       const fotoGuardada = gravandoFoto ? await comPrazo(gravandoFoto, PRAZO_FOTO_MS) : false;
       // Relida DEPOIS das esperas: confirmações dentro dessa janela partiam do
       // mesmo array e a segunda desfazia a primeira. A tela pode ainda não ter
-      // a confirmação de agora há pouco — `paradasEfetivas` tem.
+      // a confirmação de agora há pouco — `efetivasDaRota` tem.
       const rotaAgora = rotaAtualRef.current;
       if (!rotaAgora || rotaAgora.id !== rota.id) return false;
-      const paradaAgora = paradasEfetivas(rotaAgora).find((p) => p.pedidoId === pedidoId);
+      const efetivasAgora = efetivasDaRota(rotaAgora);
+      const paradaAgora = [...efetivasAgora.paradas, ...efetivasAgora.excecoes].find(
+        (p) => p.pedidoId === pedidoId,
+      );
       if (!paradaAgora) return false;
       if (paradaAgora.status === 'entregue' || paradaAgora.status === 'insucesso') return true;
       if (!rotaAceitaConfirmacao(rotaAgora)) {
@@ -495,6 +639,19 @@ export function App() {
       fotoNoRegistro = fotoGuardada;
       if (fotoGuardada) void processarFilaComprovantes();
       else if (comprovante.foto) setFotoNaoGuardada(true);
+      // DEPOIS do registro, nunca antes: a entrega não espera nem depende do
+      // local. Sem leitura feita para a guarda, o GPS é lido agora — já com a
+      // entrega gravada na fila.
+      void aprenderLocal({
+        resultado,
+        clienteId: parada.clienteId,
+        nome: tela?.cliente ?? parada.nome,
+        entregaEmOutroLocal: tela?.entregaEmOutroLocal ?? false,
+        marcarLocal: comprovante.marcarLocal === true,
+        cliente,
+        leituras: [...leiturasDaPorta, lida, leituraDaTela],
+        lerAgora: vaiMarcar && lida === null,
+      });
       // Só fecha o comprovante DESTA parada. Fechar qualquer um apagava o da
       // parada seguinte, aberto e preenchido (nome digitado, foto tirada)
       // enquanto esta esperava o GPS — duas clientes na mesma casa.
@@ -515,6 +672,73 @@ export function App() {
     }
   }
 
+  /**
+   * A entrega vira o local da cliente? A regra é pura (`decidirLocalDaEntrega`);
+   * aqui ficam a pergunta ao motorista, a gravação e o aviso na tela.
+   */
+  async function aprenderLocal(e: {
+    resultado: ResultadoEntrega;
+    clienteId: string;
+    nome: string;
+    entregaEmOutroLocal: boolean;
+    marcarLocal: boolean;
+    cliente: Parameters<typeof decidirLocalDaEntrega>[0]['cliente'];
+    leituras: Array<LeituraDoLocal | null | undefined>;
+    /** Nenhuma leitura feita na confirmação: ler o GPS agora (até 8 s). */
+    lerAgora: boolean;
+  }) {
+    if (!usuario) return;
+    const uid = usuario.uid;
+    const candidatas = e.lerAgora ? [...e.leituras, await leituraAtual()] : e.leituras;
+    const agoraMs = Date.now();
+    const leitura = leituraParaOLocal(candidatas, agoraMs, parametrosTrilha.precisaoMaximaM);
+    const decisao = decidirLocalDaEntrega({
+      resultado: e.resultado,
+      clienteId: e.clienteId,
+      entregaEmOutroLocal: e.entregaEmOutroLocal,
+      marcarLocal: e.marcarLocal,
+      cliente: e.cliente,
+      leitura,
+      agoraMs,
+      precisaoMaximaM: parametrosTrilha.precisaoMaximaM,
+      ultimaMarcacao: ultimaMarcacaoRef.current,
+    });
+    if (decisao.acao === 'marcar' || decisao.acao === 'perguntar') {
+      // Mesmo ponto da cliente anterior, há pouco: mesma casa (mãe e filha),
+      // vizinha de porta — ou as duas confirmadas do caminhão. Só ele sabe.
+      // A pergunta espera um instante: `window.confirm` trava a página, e
+      // aberto colado ao registro segurava a gravação da entrega no aparelho.
+      if (decisao.acao === 'perguntar') await new Promise((r) => setTimeout(r, 300));
+      if (
+        decisao.acao === 'perguntar' &&
+        !window.confirm(
+          `O local de ${decisao.outraCliente} foi marcado neste mesmo ponto há pouco.\n\n` +
+            `${e.nome} mora na mesma casa, ou é vizinha de porta?\n\n` +
+            'OK — marcar aqui também\nCancelar — não marcar (confirmei de longe)',
+        )
+      ) {
+        return;
+      }
+      confirmarPin(e.clienteId, decisao.ponto, uid, decisao.pontoDoEndereco);
+      ultimaMarcacaoRef.current = { clienteId: e.clienteId, nome: e.nome, ponto: decisao.ponto, emMs: agoraMs };
+      setAvisoLocal({
+        tipo: 'marcado',
+        nome: e.nome,
+        precisaoM: leitura?.precisaoM ?? null,
+        distanciaDoEnderecoM: decisao.distanciaDoEnderecoM,
+      });
+      return;
+    }
+    if (decisao.acao === 'divergente') {
+      setAvisoLocal({ tipo: 'divergente', nome: e.nome, distanciaM: decisao.distanciaM });
+      return;
+    }
+    // Ele quis marcar e o GPS não deixou: tem de saber que o local ficou para depois.
+    if (decisao.motivo === 'sem-gps' || decisao.motivo === 'gps-impreciso') {
+      setAvisoLocal({ tipo: 'sem-gps', nome: e.nome });
+    }
+  }
+
   // O componente Mapa recria o MapLibre quando as props mudam de identidade;
   // os snapshots de dossiê renovam `paradas` a cada chegada, então os pontos
   // só devem trocar de identidade quando algo visível no mapa mudar de fato.
@@ -523,12 +747,15 @@ export function App() {
   // rota anterior, com os pedidoIds antigos. Tocar no marcador chamaria um
   // pedidoId que não existe na rota aberta, e a navegação não abria. Produção
   // tem exatamente esse caso: duas rotas do mesmo dia com a mesma parada.
-  const chavePontos = paradas
+  // Exceções não têm ponto: ficam fora do mapa (e vêm DEPOIS das paradas no
+  // array, então o índice de foco das paradas não muda).
+  const comPonto = paradas.filter((p): p is ParadaTela & { coordenada: GeoPonto } => p.coordenada != null);
+  const chavePontos = comPonto
     .map((p) => `${p.pedidoId}:${p.ordem}:${p.status}:${p.coordenada.lat},${p.coordenada.lng}`)
     .join('|');
   const pontosMapa = useMemo(
     () =>
-      paradas.map((p) => ({
+      comPonto.map((p) => ({
         ordem: p.ordem,
         cliente: p.cliente,
         coordenada: p.coordenada,
@@ -569,8 +796,31 @@ export function App() {
    */
   const rotaEmExecucao = rota?.status === 'em_execucao';
   const { leitura: posicaoLista } = usePosicao(
-    (porProximidade || rotaEmExecucao) && !navegandoPara,
+    // Com o comprovante aberto ele está NA PORTA: é a leitura que marca o local.
+    (porProximidade || rotaEmExecucao || comprovanteDe != null) && !navegandoPara,
   );
+  /**
+   * As leituras desde que o comprovante abriu — candidatas a posição da PORTA
+   * (quem escolhe é `leituraParaOLocal`: a mais recente que cabe no teto).
+   * Leitura de antes da abertura não entra: com o caminhão andando, uma leitura
+   * boa de 20 s atrás é de outra rua. Guarda só as últimas.
+   */
+  const portaRef = useRef<{ pedidoId: string; desdeMs: number; leituras: LeituraDoLocal[] } | null>(null);
+  useEffect(() => {
+    if (!comprovanteDe) {
+      portaRef.current = null;
+      return;
+    }
+    if (portaRef.current?.pedidoId !== comprovanteDe.pedidoId) {
+      portaRef.current = { pedidoId: comprovanteDe.pedidoId, desdeMs: Date.now(), leituras: [] };
+    }
+    if (posicaoLista && posicaoLista.t >= portaRef.current.desdeMs - 2000) {
+      portaRef.current.leituras = [...portaRef.current.leituras.slice(-9), posicaoLista];
+    }
+  }, [comprovanteDe, posicaoLista]);
+  function leiturasDaPortaDe(pedidoId: string): LeituraDoLocal[] {
+    return portaRef.current?.pedidoId === pedidoId ? portaRef.current.leituras : [];
+  }
   // Compartilhamento com o Admin Estoque enquanto ele NAO esta navegando; dentro
   // da navegacao quem compartilha e a propria tela, com a leitura que ela ja
   // tem. Para sozinho quando a rota conclui.
@@ -583,12 +833,24 @@ export function App() {
     () => (posicaoLista ? { lat: posicaoLista.lat, lng: posicaoLista.lng } : null),
     [posicaoLista],
   );
-  const paradasNaTela = useMemo(() => {
+  const paradasNaTela = useMemo((): Array<ParadaTela & { distanciaM: number | null }> => {
+    // Rota própria: a ordem é a dele, e a lista é para ACHAR a cliente na porta.
+    if (modo === 'propria') {
+      return buscarParadas(paradasFiltradas, busca).map((p) => ({ ...p, distanciaM: null }));
+    }
     if (!porProximidade) return paradasFiltradas.map((p) => ({ ...p, distanciaM: null }));
-    return ordemEstrada
-      ? aplicarOrdemSugerida(paradasFiltradas, ordemEstrada, posicao)
-      : ordenarPorProximidade(paradasFiltradas, posicao);
-  }, [paradasFiltradas, porProximidade, ordemEstrada, posicao]);
+    // Exceção não tem ponto para medir: vai para o fim, na ordem do papel.
+    const medidas = paradasFiltradas.filter(
+      (p): p is ParadaTela & { coordenada: GeoPonto } => p.coordenada != null,
+    );
+    const semPonto = paradasFiltradas
+      .filter((p) => p.coordenada == null)
+      .map((p) => ({ ...p, distanciaM: null }));
+    const ordenadas = ordemEstrada
+      ? aplicarOrdemSugerida(medidas, ordemEstrada, posicao)
+      : ordenarPorProximidade(medidas, posicao);
+    return [...ordenadas, ...semPonto];
+  }, [modo, busca, paradasFiltradas, porProximidade, ordemEstrada, posicao]);
   /**
    * O GPS distingue mesmo a 1ª da 2ª? `watchPosition` entrega primeiro uma
    * posição de rede (±km em zona rural) e só depois refina — nesse intervalo a
@@ -596,7 +858,14 @@ export function App() {
    * ordem por estrada vem do OSRM, que já parte da posição enviada.
    */
   const incerta = useMemo(
-    () => !ordemEstrada && ordemIncerta(paradasNaTela, posicaoLista?.precisaoM ?? null),
+    () =>
+      !ordemEstrada &&
+      ordemIncerta(
+        paradasNaTela.filter(
+          (p): p is ParadaTela & { coordenada: GeoPonto; distanciaM: number | null } => p.coordenada != null,
+        ),
+        posicaoLista?.precisaoM ?? null,
+      ),
     [paradasNaTela, ordemEstrada, posicaoLista],
   );
 
@@ -814,8 +1083,10 @@ export function App() {
       )}
 
       {/* Sem rota não há o que desenhar: o mapa da visão geral existe para
-          mostrar as paradas do dia. */}
+          mostrar as paradas do dia. Na rota própria ele sai: a ordem é do
+          motorista, e o mapa mostraria pontos de endereço que ninguém conferiu. */}
       {rota &&
+        modo === 'automatizada' &&
         (mapaOffline.pronto && cd ? (
           <LimiteDeErro oQue="O mapa do dia">
             <Mapa
@@ -833,9 +1104,9 @@ export function App() {
         ) : (
           <div className="mapa" />
         ))}
-      {rota && paradaFocada != null && paradas[paradaFocada] && (
+      {rota && modo === 'automatizada' && paradaFocada != null && paradas[paradaFocada] && (
         <div className="foco-trecho">
-          Mostrando o caminho até a <strong>PARADA {String(paradas[paradaFocada]!.ordem).padStart(2, '0')}</strong>{' '}
+          Mostrando o caminho até a <strong>{paradas[paradaFocada]!.rotulo}</strong>{' '}
           · {paradas[paradaFocada]!.cliente}
           <button onClick={() => setParadaFocada(null)}>ver rota toda</button>
         </div>
@@ -960,6 +1231,91 @@ export function App() {
         </div>
       )}
 
+      {/* As duas formas de rodar: a dele (ordem própria, busca na porta) e a do
+          app (ordem otimizada, navegação). A troca é dele, a qualquer hora. */}
+      <div className="modo-rota" role="group" aria-label="Modo da rota">
+        <button aria-pressed={modo === 'propria'} onClick={() => escolherModo('propria')}>
+          🙋 Rota própria
+        </button>
+        <button aria-pressed={modo === 'automatizada'} onClick={() => escolherModo('automatizada')}>
+          🧭 Rota automatizada
+        </button>
+      </div>
+      <div className="modo-nota">
+        {modo === 'propria'
+          ? 'Você escolhe a ordem. Na porta, busque a cliente e confirme a entrega — o app marca o local dela.'
+          : 'O app ordena e navega. Local "a confirmar" ainda pode ser o endereço velho do romaneio.'}{' '}
+        <strong>
+          {confirmadosNaRota} de {paradas.length}
+        </strong>{' '}
+        locais confirmados.
+      </div>
+
+      {avisoLocal && (
+        <div
+          className={`aviso-local${
+            avisoLocal.tipo === 'marcado' &&
+            !(avisoLocal.distanciaDoEnderecoM != null &&
+              avisoLocal.distanciaDoEnderecoM > LIMIAR_ENDERECO_DESATUALIZADO_M)
+              ? ''
+              : ' alerta'
+          }`}
+          role="status"
+        >
+          {avisoLocal.tipo === 'marcado' && (
+            <>
+              <p>
+                📍 Local de <strong>{avisoLocal.nome}</strong> marcado aqui
+                {avisoLocal.precisaoM != null && ` (GPS ±${Math.round(avisoLocal.precisaoM)} m)`}. Vale
+                para as próximas rotas, de qualquer motorista.
+              </p>
+              {avisoLocal.distanciaDoEnderecoM != null &&
+                avisoLocal.distanciaDoEnderecoM > LIMIAR_ENDERECO_DESATUALIZADO_M && (
+                  <p>
+                    ⚠ O endereço do romaneio fica a{' '}
+                    <strong>{formatarDistancia(avisoLocal.distanciaDoEnderecoM)}</strong> daqui — o
+                    endereço dela está desatualizado. O escritório vai ver para corrigir.
+                  </p>
+                )}
+            </>
+          )}
+          {avisoLocal.tipo === 'divergente' && (
+            <p>
+              ⚠ Entrega a <strong>{formatarDistancia(avisoLocal.distanciaM)}</strong> do local
+              confirmado de <strong>{avisoLocal.nome}</strong>. Se ela mudou de casa, avise o
+              escritório — o local dela NÃO foi trocado.
+            </p>
+          )}
+          {avisoLocal.tipo === 'sem-gps' && (
+            <p>
+              GPS fraco agora — o local de <strong>{avisoLocal.nome}</strong> não foi marcado. A
+              entrega ficou registrada; o local fica para a próxima entrega.
+            </p>
+          )}
+          <div className="aviso-local-acoes">
+            {/* O endereço velho tirava esta parada do lugar na ordem: com o
+                local certo, a ordem do que falta pode mudar. Oferece, não faz. */}
+            {modo === 'automatizada' &&
+              avisoLocal.tipo === 'marcado' &&
+              avisoLocal.distanciaDoEnderecoM != null &&
+              avisoLocal.distanciaDoEnderecoM > LIMIAR_ENDERECO_DESATUALIZADO_M && (
+                <button
+                  onClick={() => {
+                    setAvisoLocal(null);
+                    setPorProximidade(true);
+                    setOrdemEstrada(null);
+                    setErroOrdem(null);
+                    if (navigator.onLine && posicao) void refinarPorEstrada();
+                  }}
+                >
+                  🛣 Reordenar o que falta a partir daqui
+                </button>
+              )}
+            <button onClick={() => setAvisoLocal(null)}>OK</button>
+          </div>
+        </div>
+      )}
+
       <div className="resumo">
         <div className="bloco">
           <div className="num">{paradas.length}</div>
@@ -994,6 +1350,20 @@ export function App() {
         ))}
       </nav>
 
+      {modo === 'propria' && (
+        <input
+          className="busca-parada"
+          type="search"
+          inputMode="search"
+          enterKeyHint="search"
+          placeholder="Buscar nome, nº do pedido, nº da parada ou rua"
+          aria-label="Buscar parada"
+          value={busca}
+          onChange={(e) => setBusca(e.target.value)}
+        />
+      )}
+
+      {modo === 'automatizada' && (
       <div className="ordenacao">
         <button
           className="aba-filtro"
@@ -1016,7 +1386,8 @@ export function App() {
           </button>
         )}
       </div>
-      {porProximidade && (
+      )}
+      {modo === 'automatizada' && porProximidade && (
         <div className="ordenacao-nota">
           {erroOrdem
             ? `⚠ ${erroOrdem} — seguindo pela distância em linha reta.`
@@ -1038,17 +1409,24 @@ export function App() {
       )}
 
       {paradasNaTela.length === 0 && (
-        <div className="vazio-filtro">Nenhuma parada neste filtro.</div>
+        <div className="vazio-filtro">
+          {modo === 'propria' && busca.trim()
+            ? `Ninguém com "${busca.trim()}" neste filtro.`
+            : 'Nenhuma parada neste filtro.'}
+        </div>
       )}
 
       {paradasNaTela.map((p) => (
-        <article key={p.ordem} className={`parada${p.status === 'trilha' ? ' rural' : ''}`}>
+        <article
+          key={p.pedidoId ?? p.ordem}
+          className={`parada${p.status === 'trilha' ? ' rural' : ''}${p.excecao ? ' excecao' : ''}`}
+        >
           <div className="ordem">
-            PARADA {String(p.ordem).padStart(2, '0')}
+            {p.excecao ? `EXCEÇÃO ${p.rotulo} · sem ponto no mapa` : p.rotulo}
             {/* Botão de verdade, com rótulo: antes o clique estava no texto
                 "PARADA 05", sem nada indicando que era tocável — a função
-                existia e ninguém achava. */}
-            {(() => {
+                existia e ninguém achava. Só na automatizada, e só com ponto. */}
+            {modo === 'automatizada' && !p.excecao && (() => {
               // O ÍNDICE no array, não o número impresso: depois que um pedido
               // sai do meio da rota, "PARADA 04" é o índice 2 — usar `ordem - 1`
               // focava a parada seguinte.
@@ -1072,6 +1450,14 @@ export function App() {
           </div>
           <h2>{p.cliente}</h2>
           <div className="endereco">{p.endereco}</div>
+          {/* Endereço do romaneio × local confirmado: o motorista precisa saber
+              em qual dos dois está confiando. */}
+          {!p.entregaEmOutroLocal &&
+            (p.localConfirmado ? (
+              <span className="selo-local confirmado">📍 local confirmado em campo</span>
+            ) : (
+              <span className="selo-local">≈ local a confirmar na porta</span>
+            ))}
           <div className="carga">
             {p.itens != null && `${p.itens} itens · `}
             {formatarCarga(p.volumes, p.pesoKg)}
@@ -1094,12 +1480,15 @@ export function App() {
                     💬 WhatsApp
                   </a>
                   {/* Aviso com a janela estimada — o que evita o "ausente".
+                      Só na automatizada: a janela sai da ORDEM do app, e na
+                      própria ela prometeria um horário que ninguém calculou.
                       A janela é RECALCULADA NO TOQUE, não na renderização: a
                       lista pode ficar horas na tela sem re-renderizar (só
                       snapshot ou interação provocam isso), e um "chego entre
                       8h30 e 9h50" enviado às 10h30 é pior que nenhum aviso. O
                       href do render é só o valor inicial, para o link funcionar
                       de qualquer forma. */}
+                  {modo === 'automatizada' && !p.excecao && (
                   <a
                     className={`avisar${p.avisadoEm ? ' feito' : ''}`}
                     href={linkWhatsApp(p.telefone, mensagemDaParada(p))}
@@ -1112,11 +1501,16 @@ export function App() {
                   >
                     {p.avisadoEm ? `✔ Avisado ${horaCurta(p.avisadoEm)}` : '📣 Avisar chegada'}
                   </a>
+                  )}
                 </>
               )}
-              <button className="navegar" onClick={() => setNavegandoPara(p.pedidoId ?? null)}>
-                🧭 Navegar{p.status === 'trilha' ? ' e mapear' : ''}
-              </button>
+              {/* Navegar precisa de ponto. Na rota própria, só até local
+                  CONFIRMADO: navegar até o endereço velho é o erro que ela evita. */}
+              {!p.excecao && (modo === 'automatizada' || p.localConfirmado) && (
+                <button className="navegar" onClick={() => setNavegandoPara(p.pedidoId ?? null)}>
+                  🧭 Navegar{p.status === 'trilha' ? ' e mapear' : ''}
+                </button>
+              )}
               {/* Confirmar deixou de gravar direto: abre o comprovante, onde o
                   nome de quem recebeu é perguntado com a pessoa na frente. */}
               <button
@@ -1154,8 +1548,9 @@ export function App() {
                 <Comprovante
                   resultado={comprovanteAtual.resultado}
                   nomeCliente={p.cliente}
-                  aoConfirmar={({ recebidoPor, foto }) =>
-                    resolver(p.pedidoId, comprovanteAtual.resultado, { recebidoPor, foto })
+                  localAConfirmar={!p.localConfirmado && !p.entregaEmOutroLocal}
+                  aoConfirmar={({ recebidoPor, foto, marcarLocal }) =>
+                    resolver(p.pedidoId, comprovanteAtual.resultado, { recebidoPor, foto, marcarLocal })
                   }
                   aoCancelar={() => setComprovanteDe(null)}
                 />
@@ -1216,34 +1611,6 @@ export function App() {
             )}
         </article>
       ))}
-
-      {/* Exceções: sem ponto no mapa, fora da ordem — estão no caminhão e no PDF.
-          O app não as confirma (a baixa é no escritório), mas não pode fingir
-          que não existem: a rota com só exceções aparecia com "0 paradas". */}
-      {rota && (rota.excecoes ?? []).length > 0 && (
-        <section className="excecoes-rota">
-          <h3>Exceções — sem ponto no mapa ({(rota.excecoes ?? []).length})</h3>
-          <p>Fora da ordem: encaixe no caminho. A baixa destas é dada no escritório.</p>
-          <ul>
-            {(rota.excecoes ?? []).map((e, i) => {
-              const telefone = telefoneDaParada(e.telefone, dossies[e.clienteId]?.cliente?.telefone);
-              return (
-                <li key={e.pedidoId}>
-                  <strong>E{e.numero ?? i + 1}</strong> · {e.nome} — {e.endereco}
-                  {telefone && (
-                    <>
-                      {' '}
-                      · <a href={linkLigacao(telefone)}>ligar</a>
-                    </>
-                  )}
-                  {(e.status === 'entregue' || e.status === 'insucesso') &&
-                    ` · ${e.status === 'entregue' ? 'entregue' : 'não entregue'}`}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
 
       {/* Fechar fica DEPOIS de tudo, no fim da rolagem: é o último ato do dia, e
           longe do polegar que está confirmando entregas. */}

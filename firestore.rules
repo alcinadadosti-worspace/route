@@ -53,19 +53,30 @@ service cloud.firestore {
       allow read: if escritorio() || (logado() && resource.data.motoristaId == request.auth.uid);
       allow update: if logado()
         && resource.data.motoristaId == request.auth.uid
+        // `versaoPainel` fica FORA da lista de propósito: o app manda de volta o
+        // valor que viu, e só o servidor o avança (a cada baixa, remoção,
+        // reconciliação). Escrita velha da fila offline — montada antes de uma
+        // baixa no painel e sincronizada depois — chega com o valor antigo,
+        // "muda" o campo e é recusada inteira, em vez de regravar as paradas
+        // por cima da baixa (ver `comVersaoDoPainel` na API).
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['paradas', 'status', 'concluidaEm'])
+             .hasOnly(['paradas', 'excecoes', 'status', 'concluidaEm'])
         // O campo atualiza CAMPOS das paradas (status, chegouEm, avisadoEm…):
         // mesma contagem antes e depois, e toda escrita legítima do app
         // preserva o tamanho (é sempre um map sobre o mesmo array). Sem isto, o
         // dono acrescentava ou sumia com parada. ATENÇÃO: é SÓ a contagem —
         // rules não percorrem listas, então trocar uma parada por outra do
         // mesmo tamanho, ou marcá-la entregue sem pedido nem registro, passa
-        // (testado no emulador). E uma escrita velha da fila offline do app
-        // sobrescreve uma baixa do painel dada no meio. Fechar isso exige
-        // versão no doc (concorrência otimista) ou as paradas num map por id.
+        // (testado no emulador).
         && request.resource.data.paradas is list
         && request.resource.data.paradas.size() == resource.data.paradas.size()
+        // Exceções (pedido sem ponto) também são confirmadas na porta — é a
+        // cliente que mais precisa que o motorista marque o local. Mesma regra
+        // de contagem; rota sem exceções continua sem o campo.
+        && (!('excecoes' in request.resource.data)
+            || (request.resource.data.excecoes is list
+                && 'excecoes' in resource.data
+                && request.resource.data.excecoes.size() == resource.data.excecoes.size()))
         // Só pode MUDAR o status para em_execucao/concluida — ou deixá-lo como
         // está. O "deixar como está" existe porque há escrita em `paradas` que
         // não inicia a rota: marcar que o cliente foi avisado (seção 11.8)
@@ -93,8 +104,22 @@ service cloud.firestore {
         // os limites de faixa também barram NaN (toda comparação com NaN é
         // falsa). Coordenada corrompida quebraria a publicação de rotas.
         (request.resource.data.diff(resource.data).affectedKeys()
-           .hasOnly(['coordenada', 'statusMapeamento', 'mapeadoPor', 'mapeadoEm'])
+           .hasOnly(['coordenada', 'statusMapeamento', 'mapeadoPor', 'mapeadoEm', 'pontoDoEndereco'])
          && request.resource.data.statusMapeamento == 'mapeado'
+         // Local já confirmado por OUTRO motorista não é sobrescrito: o app
+         // nunca oferece isso (o passo do pin e a entrega só marcam local não
+         // confirmado), e a escrita que tentasse viria de cache velho — a fila
+         // de um aparelho que ainda não sabia do pin novo. Pin errado se
+         // desfaz no painel ("refazer ponto"), que volta o cliente a não mapeado.
+         && (escritorio()
+             || resource.data.get('statusMapeamento', '') != 'mapeado'
+             || resource.data.get('mapeadoPor', '') == request.auth.uid)
+         // O ponto que o ENDEREÇO dava, guardado para o escritório ver que o
+         // romaneio está desatualizado: nulo ou lat/lng, nada mais.
+         && (request.resource.data.get('pontoDoEndereco', null) == null
+             || (request.resource.data.pontoDoEndereco.keys().hasOnly(['lat', 'lng'])
+                 && request.resource.data.pontoDoEndereco.lat is number
+                 && request.resource.data.pontoDoEndereco.lng is number))
          && request.resource.data.mapeadoPor == request.auth.uid
          && request.resource.data.mapeadoEm is string
          // hasOnly nas chaves de topo não impede campos aninhados: fixa a forma.

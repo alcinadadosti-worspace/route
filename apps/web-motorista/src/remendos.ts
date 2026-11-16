@@ -1,4 +1,4 @@
-import type { ParadaRota } from '@rota/shared';
+import type { ExcecaoRota, ParadaRota } from '@rota/shared';
 
 /**
  * Campos de parada que o app ACABOU de gravar e que a tela ainda não recebeu de
@@ -55,20 +55,45 @@ export function aplicarRemendos(
   remendos: Remendos,
   agoraMs: number,
 ): { paradas: ParadaRota[]; restantes: Map<string, Remendo> } {
-  const restantes = new Map<string, Remendo>();
-  if (remendos.size === 0) return { paradas, restantes };
-  const saida = paradas.map((parada) => {
-    const remendo = remendos.get(parada.pedidoId);
-    if (!remendo) return parada;
-    const idade = agoraMs - remendo.emMs;
-    // Relógio que andou para trás também vence: um remendo que nunca expira
-    // é pior que perder a proteção num instante raro.
-    if (idade < 0 || idade > VALIDADE_REMENDO_MS) return parada;
-    if (refletido(parada, remendo.campos)) return parada;
-    restantes.set(parada.pedidoId, remendo);
-    return { ...parada, ...remendo.campos };
-  });
+  const { paradas: saida, restantes } = aplicarRemendosNaRota(paradas, [], remendos, agoraMs);
   return { paradas: saida, restantes };
+}
+
+/**
+ * Os remendos sobre as paradas E as exceções, que o app também confirma. Uma
+ * passada só, com um `restantes` só: aplicar em duas chamadas separadas
+ * descartaria, em cada uma, o remendo do outro array como "parada que saiu".
+ */
+export function aplicarRemendosNaRota(
+  paradas: ParadaRota[],
+  excecoes: ExcecaoRota[],
+  remendos: Remendos,
+  agoraMs: number,
+): { paradas: ParadaRota[]; excecoes: ExcecaoRota[]; restantes: Map<string, Remendo> } {
+  const restantes = new Map<string, Remendo>();
+  if (remendos.size === 0) return { paradas, excecoes, restantes };
+  return {
+    paradas: paradas.map((p) => remendar(p, remendos, agoraMs, restantes)),
+    excecoes: excecoes.map((e) => remendar(e, remendos, agoraMs, restantes)),
+    restantes,
+  };
+}
+
+function remendar<P extends ParadaRota | ExcecaoRota>(
+  parada: P,
+  remendos: Remendos,
+  agoraMs: number,
+  restantes: Map<string, Remendo>,
+): P {
+  const remendo = remendos.get(parada.pedidoId);
+  if (!remendo) return parada;
+  const idade = agoraMs - remendo.emMs;
+  // Relógio que andou para trás também vence: um remendo que nunca expira
+  // é pior que perder a proteção num instante raro.
+  if (idade < 0 || idade > VALIDADE_REMENDO_MS) return parada;
+  if (refletido(parada as ParadaRota, remendo.campos)) return parada;
+  restantes.set(parada.pedidoId, remendo);
+  return { ...parada, ...remendo.campos };
 }
 
 /** Anota o que acabou de ser gravado numa parada (somando ao que ainda não voltou). */

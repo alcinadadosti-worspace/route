@@ -1,6 +1,7 @@
 import {
   aplicarResultadoParada,
   type Entrega,
+  type ExcecaoRota,
   type GeoPonto,
   type ParadaRota,
   type ResultadoEntrega,
@@ -107,6 +108,55 @@ export function paradasComResultado(
   return {
     paradas: aplicadas.map((p) => (p.pedidoId === pedidoId ? { ...p, ...campos } : p)),
     statusRota,
+    statusPedido,
+    campos,
+  };
+}
+
+/**
+ * A confirmação aplicada à rota inteira: o pedido pode ser uma PARADA ou uma
+ * EXCEÇÃO (pedido sem ponto, que o app passou a confirmar na porta — é a
+ * cliente que mais precisa que o motorista marque o local). Null quando o
+ * pedido não está em nenhum dos dois (saiu da rota no escritório).
+ */
+export function resultadoNaRota(
+  paradas: ParadaRota[],
+  excecoes: ExcecaoRota[],
+  pedidoId: string,
+  resultado: ResultadoEntrega,
+  recebidoPor: string | null | undefined,
+  confirmadaEm: string,
+): {
+  paradas: ParadaRota[];
+  excecoes: ExcecaoRota[];
+  naExcecao: boolean;
+  statusRota: Extract<StatusRota, 'em_execucao' | 'concluida'>;
+  statusPedido: 'entregue' | 'insucesso';
+  campos: CamposDeCampo;
+} | null {
+  const naParada = paradas.some((p) => p.pedidoId === pedidoId);
+  const naExcecao = !naParada && excecoes.some((e) => e.pedidoId === pedidoId);
+  if (!naParada && !naExcecao) return null;
+  const statusPedido = resultado === 'entregue' ? 'entregue' : 'insucesso';
+  const campos: CamposDeCampo = {
+    status: statusPedido,
+    recebidoPor: normalizarRecebedor(recebidoPor),
+    confirmadaEm,
+  };
+  const novasParadas = naParada
+    ? paradas.map((p) => (p.pedidoId === pedidoId ? { ...p, ...campos } : p))
+    : paradas;
+  const novasExcecoes = naExcecao
+    ? excecoes.map((e) => (e.pedidoId === pedidoId ? { ...e, ...campos } : e))
+    : excecoes;
+  const todasResolvidas = [...novasParadas, ...novasExcecoes].every(
+    (p) => p.status === 'entregue' || p.status === 'insucesso',
+  );
+  return {
+    paradas: novasParadas,
+    excecoes: novasExcecoes,
+    naExcecao,
+    statusRota: todasResolvidas ? 'concluida' : 'em_execucao',
     statusPedido,
     campos,
   };

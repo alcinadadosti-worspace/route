@@ -130,3 +130,11 @@ test('rota FECHADA não aceita confirmação — confirmar a reabriria sozinha',
   // O aviso diz o que fazer, não só "não".
   assert.match(AVISO_ROTA_FECHADA, /Reabrir rota/);
 });
+
+test('exceção em aberto conta no que falta: o app a confirma na porta', () => {
+  const r = {
+    paradas: [{ status: 'entregue' }],
+    excecoes: [{ status: 'em_rota' }, { status: 'insucesso' }],
+  } as unknown as Parameters<typeof paradasPorResolver>[0];
+  assert.equal(paradasPorResolver(r), 1);
+});

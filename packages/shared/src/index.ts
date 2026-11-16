@@ -21,3 +21,4 @@ export * from './liberacao.js';
 export * from './pontoRepetido.js';
 export * from './pedidoDigitado.js';
 export * from './observacaoDaRota.js';
+export * from './localDaCliente.js';

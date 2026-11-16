@@ -14,6 +14,7 @@ import type {
   TrilhaBruta,
   Usuario,
 } from '@rota/shared';
+import { comVersaoDoPainel } from '../rotas/versao-painel.js';
 
 /**
  * Camada de persistência da API.
@@ -84,6 +85,9 @@ export interface Repositorio {
    * inteira a cada volta esgotaria a cota — o histórico só cresce.
    */
   rotasAbertas(): Promise<Array<{ id: string } & Rota>>;
+  /** Rotas do dia `desde` (YYYY-MM-DD) em diante, abertas ou não. Consulta por
+   * faixa num campo só: não precisa de índice composto. */
+  rotasDesde(desde: string): Promise<Array<{ id: string } & Rota>>;
   /** Apaga a posição compartilhada de uma rota. Dado de localização não
    * sobrevive à rota que o gerou. */
   apagarPosicao(rotaId: string): Promise<void>;
@@ -435,7 +439,7 @@ export class RepositorioMemoria implements Repositorio {
         cliente: async (id) => this.clientes.get(id) ?? null,
       });
       if (escrita.gravar) {
-        if (escrita.rota) this.rotas.set(rotaId, escrita.rota);
+        if (escrita.rota) this.rotas.set(rotaId, comVersaoDoPainel(rota, escrita.rota));
         else this.rotas.delete(rotaId);
         for (const [id, campos] of Object.entries(escrita.pedidos)) {
           const pedido = this.pedidos.get(id);
@@ -566,6 +570,10 @@ export class RepositorioMemoria implements Repositorio {
       if (r.status === 'publicada' || r.status === 'em_execucao') saida.push({ ...r, id });
     }
     return saida;
+  }
+
+  async rotasDesde(desde: string): Promise<Array<{ id: string } & Rota>> {
+    return [...this.rotas].filter(([, r]) => r.data >= desde).map(([id, r]) => ({ ...r, id }));
   }
 
   async apagarPosicao(rotaId: string): Promise<void> {

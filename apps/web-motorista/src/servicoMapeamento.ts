@@ -8,14 +8,35 @@ const API = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
  * Pin confirmado em campo (RF-07): a coordenada exata da entrega fica no
  * cliente, com autoria e data. Sem await — a fila offline do Firestore
  * sincroniza quando houver rede, e o cache local reflete na hora.
+ *
+ * `pontoDoEndereco` é o ponto que a busca pelo endereço dava antes (ver
+ * `pontoDoEnderecoAntes`): o escritório compara os dois para achar o endereço
+ * desatualizado no ERP. Vai numa escrita SEPARADA, depois do pin: as rules
+ * antigas não conhecem o campo e recusariam o pin junto. Um recuo no `.catch`
+ * ("se recusar, grava sem") não serve — ele vive na memória, e o Android mata
+ * o app quando o motorista abre o WhatsApp do recibo; a escrita fica na fila
+ * do aparelho, é recusada horas depois, e o pin some calado. Duas escritas na
+ * fila: a do pin passa em qualquer versão das rules; a da comparação passa nas
+ * novas e cai sozinha, sem prejuízo, nas velhas.
  */
-export function confirmarPin(clienteId: string, coordenada: GeoPonto, uid: string): void {
-  updateDoc(doc(db, 'clientes', clienteId), {
-    coordenada,
+export function confirmarPin(
+  clienteId: string,
+  coordenada: GeoPonto,
+  uid: string,
+  pontoDoEndereco: GeoPonto | null = null,
+): void {
+  const ref = doc(db, 'clientes', clienteId);
+  updateDoc(ref, {
+    coordenada: { lat: coordenada.lat, lng: coordenada.lng },
     statusMapeamento: 'mapeado',
     mapeadoPor: uid,
     mapeadoEm: new Date().toISOString(),
   }).catch((erro) => console.error('Falha ao sincronizar pin', erro));
+  if (pontoDoEndereco) {
+    updateDoc(ref, { pontoDoEndereco: { lat: pontoDoEndereco.lat, lng: pontoDoEndereco.lng } }).catch((erro) =>
+      console.warn('Comparação com o endereço não gravada (rules antigas?)', erro),
+    );
+  }
   navigator.vibrate?.(120);
 }
 
