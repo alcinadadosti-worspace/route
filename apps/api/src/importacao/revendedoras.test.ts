@@ -264,3 +264,14 @@ test('guardar: cliente existente só ganha o que falta; nenhum pedido é criado'
   assert.equal(outra?.papel, 'Ouro');
   assert.equal(r.clientesAtualizados, 2);
 });
+
+test('pedido com CPF ou e-mail no nome não vira dado da base — a mesma regra do cadastro', () => {
+  // Sintoma: o cadastro descartava a linha, mas os pedidos do ano da MESMA
+  // pessoa traziam o mesmo nome, e a fonte "pedido" vence o cadastro.
+  const base = revendedorasDosPedidos([
+    linhaPedido({ nome: '123.456.789-09' }),
+    linhaPedido({ pessoa: '70000002', nome: 'joana@exemplo.com' }),
+    linhaPedido({ pessoa: '70000003' }),
+  ]);
+  assert.deepEqual([...base.keys()], ['70000003']);
+});

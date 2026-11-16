@@ -12,7 +12,15 @@ import { CompletarDados } from '../CompletarDados';
 import { PedidoDigitado } from '../PedidoDigitado';
 import { resumoDoSalvo } from '../formularioCliente';
 import { confirmarDescarte } from '../alteracoesPendentes';
-import { cabecalhoDoLote, descricaoDoEnvio, resolvidosFora, somarEnvios, type Envio } from '../loteDeImportacao';
+import { ANDAMENTO_INICIAL, resumoDaLocalizacao, somarLote, type AndamentoDaLocalizacao } from '../localizacao';
+import {
+  cabecalhoDoLote,
+  conferirAindaACompletar,
+  descricaoDoEnvio,
+  resolvidosFora,
+  somarEnvios,
+  type Envio,
+} from '../loteDeImportacao';
 
 /**
  * O lote vive FORA do componente (e na sessão da aba do navegador): trocar de
@@ -127,17 +135,18 @@ export function Importacao() {
   const [localizando, setLocalizando] = useState<{ feitos: number; restantes: number } | null>(null);
   /** Resultado da última localização — fica na tela (sumia em 4 s, e o número
    * dos que a busca não achou nunca aparecia). */
-  const [ultimaLocalizacao, setUltimaLocalizacao] = useState<{
-    feitos: number;
-    semResultado: number;
-    restantes: number;
-  } | null>(null);
+  const [ultimaLocalizacao, setUltimaLocalizacao] = useState<AndamentoDaLocalizacao | null>(null);
   /** Fila da busca — o botão existe SEMPRE que há fila. Antes ele só aparecia
    * logo depois de uma importação, e as telas que mandam "use Localizar
    * endereços na Importação" levavam a uma aba sem botão nenhum. */
   const [naFila, setNaFila] = useState<number | null>(null);
-  // Só para dar nome ao CD no relatório — a importação devolve o id.
+  // Para dar nome ao CD no relatório (a importação devolve o id) e para o
+  // seletor de CD do pedido digitado.
   const [cds, setCds] = useState<Record<string, CentroDistribuicao>>({});
+  /** A lista de CDs não veio. Engolido, o erro deixava o "Digitar pedido" sem
+   * nenhum CD para escolher — e salvar respondia "Escolha o CD." — até trocar
+   * de aba e voltar. A Importação é a primeira tela: abre com a API acordando. */
+  const [erroCds, setErroCds] = useState<string | null>(null);
   /** Sair da aba PARA o laço: ele seguia invisível, e voltar e clicar de novo
    * punha dois laços pagos em paralelo sobre a mesma fila. */
   const montado = useRef(true);
@@ -162,11 +171,19 @@ export function Importacao() {
       .catch(() => montado.current && setNaFila(null));
   }
 
-  useEffect(() => {
+  function carregarCds() {
+    setErroCds(null);
     listarCds()
-      .then(setCds)
-      .catch(() => setCds({}));
-  }, []);
+      .then((c) => montado.current && setCds(c))
+      .catch((e) => montado.current && setErroCds(e instanceof Error ? e.message : 'Falha ao carregar os CDs'));
+  }
+  useEffect(carregarCds, []);
+  // Abrir o formulário de digitar sem CD nenhum na mão tenta de novo sozinho:
+  // é ali que a falta deles trava o trabalho.
+  useEffect(() => {
+    if (adicionando === 'digitar' && Object.keys(cds).length === 0 && erroCds) carregarCds();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adicionando]);
 
   // A fila conta ao abrir e a cada envio que entra no lote. Contar no fim do
   // `enviar` falhava quando o Admin trocava de aba no meio: a tela que mandou
@@ -193,20 +210,25 @@ export function Importacao() {
   // Completado na aba Clientes (ou noutro computador) sai daqui: o formulário
   // guardado no lote ficava aberto e vazio, e preenchê-lo regravava o que já
   // tinha sido salvo. Confere ao abrir a tela — é como se volta da aba Clientes.
+  // Em lotes de 200 (o que o servidor confere por vez), e só sai da lista quem
+  // foi conferido. Sem resposta: fica a lista como está — o formulário ainda
+  // funciona.
   useEffect(() => {
     const lista = somarEnvios(lote.envios)?.clientesACompletar ?? [];
     const pendentes = lista.filter((c) => !(c.id in lote.completados));
     if (pendentes.length === 0) return;
-    clientesAindaACompletar(pendentes.map((c) => c.id))
-      .then((aindaEsperam) => {
-        const fora = resolvidosFora(lista, aindaEsperam, lote.completados);
-        if (fora.length === 0) return;
-        const completados = { ...lote.completados };
-        for (const id of fora) completados[id] = 'dados já completados em outra tela';
-        mudarLote({ completados });
-      })
-      // Sem resposta: fica a lista como está — o formulário ainda funciona.
-      .catch(() => undefined);
+    const dono = lote.dono;
+    void conferirAindaACompletar(
+      pendentes.map((c) => c.id),
+      clientesAindaACompletar,
+    ).then(({ conferidos, aindaEsperam }) => {
+      if (lote.dono !== dono) return;
+      const fora = resolvidosFora(lista, aindaEsperam, lote.completados, conferidos);
+      if (fora.length === 0) return;
+      const completados = { ...lote.completados };
+      for (const id of fora) completados[id] = 'dados já completados em outra tela';
+      mudarLote({ completados });
+    });
   }, []);
   const aCompletar = (relatorio?.clientesACompletar ?? []).filter((c) => !(c.id in completados));
   // O CD já em uso no lote abre selecionado: os pedidos de uma rota são de um CD só.
@@ -256,23 +278,19 @@ export function Importacao() {
     if (lote.erroDoEnvio) mudarLote({ erroDoEnvio: null });
     setUltimaLocalizacao(null);
     setLocalizando({ feitos: 0, restantes: naFila ?? 0 });
-    let feitos = 0;
-    // `pular` acumula os endereços que a Google NÃO localizou: eles continuam
-    // sem coordenada e voltariam ao começo da fila. Sem saltá-los, este laço
-    // repetiria o mesmo lote para sempre — e cada volta é dinheiro gasto.
-    let pular = 0;
-    let restantes = 0;
+    // O que fica sem coordenada voltaria ao começo da fila: sem saltá-lo
+    // (`pular`, ver localizacao.ts), este laço repetiria o mesmo lote para
+    // sempre — e cada volta é dinheiro gasto.
+    let andamento = ANDAMENTO_INICIAL;
     try {
       for (;;) {
         if (!montado.current) return;
-        const r = await localizarEnderecos(pular);
-        feitos += r.geocodificados + r.aproximados;
-        pular += r.semResultado;
-        restantes = r.restantes;
-        if (montado.current) setLocalizando({ feitos, restantes: r.restantes });
-        if (r.restantes === 0 || r.processados === 0) break;
+        const passo = somarLote(andamento, await localizarEnderecos(andamento.pular));
+        andamento = passo.andamento;
+        if (montado.current) setLocalizando({ feitos: andamento.feitos, restantes: andamento.restantes });
+        if (!passo.continuar) break;
       }
-      if (montado.current) setUltimaLocalizacao({ feitos, semResultado: pular, restantes });
+      if (montado.current) setUltimaLocalizacao(andamento);
     } catch (e) {
       if (montado.current) setErro(e instanceof Error ? e.message : 'Falha ao localizar endereços');
     } finally {
@@ -301,12 +319,12 @@ export function Importacao() {
       )}
     </button>
   );
-  const resultadoDaLocalizacao = ultimaLocalizacao && !localizando && (
-    <div className="sucesso" style={{ marginTop: 8 }}>
-      Localização concluída: {ultimaLocalizacao.feitos} endereço(s) ganharam ponto
-      {ultimaLocalizacao.semResultado > 0 &&
-        ` · ${ultimaLocalizacao.semResultado} a busca não achou (vão como exceção da cidade, ou se mapeiam em campo)`}
-      . Monte a rota na aba Rotas.
+  // "Concluída" só quando não houve falha: com a Google recusando, a tela dizia
+  // "0 endereço(s) ganharam ponto. Monte a rota" — sucesso, sem erro nenhum.
+  const resumo = ultimaLocalizacao && resumoDaLocalizacao(ultimaLocalizacao);
+  const resultadoDaLocalizacao = resumo && !localizando && (
+    <div className={resumo.tipo} style={{ marginTop: 8 }}>
+      {resumo.texto}
     </div>
   );
 
@@ -444,7 +462,14 @@ export function Importacao() {
           envio — senão o primeiro pedido digitado recriava o formulário, e a
           frase dizendo para onde ele foi sumia. */}
       {adicionando === 'digitar' && (
-        <PedidoDigitado cds={cds} cdInicial={cdDoLote} enviar={digitarNoLote} aoFechar={() => setAdicionando(null)} />
+        <PedidoDigitado
+          cds={cds}
+          erroCds={erroCds}
+          recarregarCds={carregarCds}
+          cdInicial={cdDoLote}
+          enviar={digitarNoLote}
+          aoFechar={() => setAdicionando(null)}
+        />
       )}
 
       {/* Sem lote nesta tela, mas com entrega sem ponto (de outra sessão, ou

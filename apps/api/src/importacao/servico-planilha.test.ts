@@ -770,3 +770,160 @@ test('valor com & e acento no nome sobrevivem ao desescape', async () => {
   );
   assert.equal((await repo.listarClientes())[0]!.nome, 'MARIA & JOSÉ DA CONCEIÇÃO');
 });
+
+/* ---------- Varredura de 29/10/2026 ---------- */
+
+test('CPF digitado no NomePessoa não vai para o cliente nem para o relatório — o pedido entra e o aviso pede correção', async () => {
+  // O leitor do CADASTRO já descartava a linha com CPF no nome; o nome dessa
+  // pessoa nos PEDIDOS vem do mesmo registro do ERP e passava direto — para a
+  // tela do motorista, o PDF da rota e a base de revendedoras.
+  const repo = new RepositorioMemoria();
+  const rel = await importarPlanilha('c.xlsx', xlsxDe([linhaRota({ NomePessoa: '123.456.789-09' })]), repo);
+
+  assert.equal(rel.importados, 1, 'travar a entrega por causa do nome seria pior');
+  const cliente = (await repo.obterCliente('7000943'))!;
+  assert.doesNotMatch(cliente.nome, /123\.?456\.?789-?09/);
+  assert.doesNotMatch(JSON.stringify(rel), /123\.456\.789-09|12345678909/);
+  assert.ok(rel.alertas.some((a) => /nome/i.test(a.mensagem) && /ERP/.test(a.mensagem)));
+});
+
+test('e-mail no NomePessoa: o nome bom que o cliente já tinha fica', async () => {
+  const repo = new RepositorioMemoria();
+  await importarPlanilha('a.xlsx', xlsxDe([linhaRota()]), repo);
+  await importarPlanilha(
+    'b.xlsx',
+    xlsxDe([linhaRota({ CodigoPedido: '520000998', NomePessoa: 'claudia.exemplo@gmail.com' })]),
+    repo,
+  );
+  assert.equal((await repo.obterCliente('7000943'))!.nome, 'CLAUDIA EXEMPLO FERREIRA');
+});
+
+/** Cliente já no banco, no endereço da `linhaRota`. */
+function clienteDaLinhaRota(extra: Partial<Cliente> = {}): Cliente {
+  return {
+    nome: 'CLAUDIA EXEMPLO FERREIRA',
+    documentoMascarado: 'cód. 7000943',
+    telefone: null,
+    email: null,
+    enderecoFiscal: {
+      logradouro: 'RUA DAS PALMEIRAS',
+      numero: '149',
+      bairro: 'CENTRO',
+      municipio: 'IGREJA NOVA',
+      uf: 'AL',
+      cep: '57280000',
+    },
+    coordenada: null,
+    statusMapeamento: 'nao_mapeado',
+    trilhaAtivaId: null,
+    mapeadoPor: null,
+    mapeadoEm: null,
+    fotoReferenciaPath: null,
+    observacoes: 'PROX A PRACINHA',
+    enderecoEmRevisao: null,
+    ...extra,
+  };
+}
+
+/** O app do motorista grava o pin confirmado ENQUANTO a importação monta o lote. */
+function motoristaConfirmaNoMeio(repo: RepositorioMemoria, clienteId: string, coordenada: { lat: number; lng: number }) {
+  const gravar = repo.gravarEmLote.bind(repo);
+  repo.gravarEmLote = async (escritas) => {
+    await repo.atualizarCliente(clienteId, { coordenada, statusMapeamento: 'mapeado', mapeadoPor: 'motorista-1' });
+    return gravar(escritas);
+  };
+}
+
+test('pin confirmado em campo DURANTE a importação não é trocado pelo GPS do cadastro', async () => {
+  // Sintoma: o cliente ficava com o GPS digitado no ERP, marcado
+  // `geocodificado`, e com `mapeadoPor` do motorista — o pin de campo perdido.
+  const repo = new RepositorioMemoria();
+  await repo.salvarCliente('7000943', clienteDaLinhaRota());
+  motoristaConfirmaNoMeio(repo, '7000943', { lat: -10.1, lng: -36.4 });
+
+  await importarPlanilha('c.xlsx', xlsxDe([linhaRota({ Complemento: '149 -10.404108,-36.431132' })]), repo);
+
+  const cliente = (await repo.obterCliente('7000943'))!;
+  assert.deepEqual(cliente.coordenada, { lat: -10.1, lng: -36.4 });
+  assert.equal(cliente.statusMapeamento, 'mapeado');
+});
+
+test('nem é rebaixado a "aproximado" pelo ponto repetido se o motorista confirmou no meio', async () => {
+  const repo = new RepositorioMemoria();
+  const mesmoPonto = { lat: -10.2, lng: -36.5 };
+  await repo.salvarCliente('7000001', clienteDaLinhaRota({ coordenada: mesmoPonto, statusMapeamento: 'geocodificado' }));
+  await repo.salvarCliente(
+    '7000002',
+    clienteDaLinhaRota({
+      coordenada: mesmoPonto,
+      statusMapeamento: 'geocodificado',
+      enderecoFiscal: { ...clienteDaLinhaRota().enderecoFiscal, logradouro: 'RUA OUTRA', numero: '7' },
+    }),
+  );
+  motoristaConfirmaNoMeio(repo, '7000001', { lat: -10.21, lng: -36.51 });
+
+  await importarPlanilha('c.xlsx', xlsxDe([linhaRota()]), repo);
+
+  assert.equal((await repo.obterCliente('7000001'))!.statusMapeamento, 'mapeado');
+  assert.equal((await repo.obterCliente('7000002'))!.statusMapeamento, 'aproximado', 'o outro continua rebaixado');
+});
+
+test('se a gravação do pin falhar, nenhum pedido fica pronto sem ponto — e reimportar conserta', async () => {
+  // Sintoma (revisor, 29/10): o pedido ia gravado `pronto_para_rota` contando
+  // com o pin, o pin vinha depois e falhava — 500, pedido pronto de cliente sem
+  // coordenada. Reimportar não consertava (a linha virava repetida) e o
+  // "Localizar" não o via (o pedido não estava pendente de mapeamento).
+  const repo = new RepositorioMemoria();
+  await repo.salvarCliente('7000943', clienteDaLinhaRota());
+  const condicional = repo.atualizarClientesSe.bind(repo);
+  let falhar = true;
+  repo.atualizarClientesSe = async (alteracoes) => {
+    if (falhar) {
+      falhar = false;
+      throw new Error('DEADLINE_EXCEEDED (simulado)');
+    }
+    return condicional(alteracoes);
+  };
+  const planilha = xlsxDe([linhaRota({ Complemento: '149 -10.404108,-36.431132' })]);
+
+  await assert.rejects(importarPlanilha('c.xlsx', planilha, repo));
+  const pedido = await repo.obterPedido('520000997');
+  const cliente = (await repo.obterCliente('7000943'))!;
+  assert.ok(pedido?.status !== 'pronto_para_rota' || cliente.coordenada, 'pronto sem ponto não pode sobrar');
+
+  await importarPlanilha('c.xlsx', planilha, repo);
+  assert.equal((await repo.obterPedido('520000997'))?.status, 'pronto_para_rota');
+  assert.deepEqual((await repo.obterCliente('7000943'))!.coordenada, { lat: -10.404108, lng: -36.431132 });
+});
+
+test('se o lote falhar DEPOIS do pin, reimportar funciona e não abre revisão falsa', async () => {
+  // O inverso: o pin do endereço NOVO entra, os pedidos e o endereço não. Sem
+  // o endereço junto do pin, a reimportação via "cliente com ponto + endereço
+  // diferente" e prendia o pedido na aba Decisões por uma mudança que não houve.
+  const repo = new RepositorioMemoria();
+  await repo.salvarCliente(
+    '7000943',
+    clienteDaLinhaRota({ enderecoFiscal: { ...clienteDaLinhaRota().enderecoFiscal, logradouro: 'RUA VELHA' } }),
+  );
+  const lote = repo.gravarEmLote.bind(repo);
+  let falhar = true;
+  repo.gravarEmLote = async (escritas) => {
+    if (falhar) {
+      falhar = false;
+      throw new Error('1 gravação(ões) recusada(s) pelo banco (simulado)');
+    }
+    return lote(escritas);
+  };
+  const planilha = xlsxDe([linhaRota({ ComplementoEntregaRetirada: '149 -10.404108,-36.431132' })]);
+
+  await assert.rejects(importarPlanilha('c.xlsx', planilha, repo));
+  const rel = await importarPlanilha('c.xlsx', planilha, repo);
+
+  assert.equal(rel.importados, 1);
+  assert.equal(rel.pendentesDeDecisao, 0);
+  assert.equal((await repo.obterPedido('520000997'))?.status, 'pronto_para_rota');
+  const cliente = (await repo.obterCliente('7000943'))!;
+  assert.equal(cliente.enderecoFiscal.logradouro, 'RUA DAS PALMEIRAS');
+  assert.equal(cliente.enderecoEmRevisao ?? null, null);
+  assert.deepEqual(cliente.coordenada, { lat: -10.404108, lng: -36.431132 });
+});

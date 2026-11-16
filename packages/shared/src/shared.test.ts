@@ -476,6 +476,27 @@ test('recibo sem número de pedido mostra só a nota — placeholder nunca vaza'
   assert.ok(!texto.includes('{'), 'nenhum placeholder pode vazar para o cliente');
 });
 
+test('"$" no nome digitado ou na descrição do item sai literal — não vira padrão do replaceAll', () => {
+  // Com texto de substituição em string, o replaceAll interpreta `$&` (o próprio
+  // placeholder), `$'` (o resto da mensagem) e `$$`. Sintoma medido: o nome
+  // "Zé do $& bar" mandava "recebida por Zé do {quem} bar" ao cliente, e um item
+  // com `$'` duplicava o fim da mensagem.
+  const quando = new Date(2026, 6, 30, 14, 5);
+  const comNome = mensagemDeRecibo(quando, 'Zé do $& bar', PARAMETROS_AVISO_PADRAO);
+  assert.match(comNome, /recebida por Zé do \$& bar\./);
+  assert.ok(!comNome.includes('{'), 'placeholder não pode vazar');
+
+  const comItem = mensagemDeRecibo(quando, null, PARAMETROS_AVISO_PADRAO, {
+    itens: [
+      { codigo: '1', descricao: "KIT $' LEVE 2", quantidade: 1 },
+      { codigo: '2', descricao: 'VALE R$$ 10', quantidade: 1 },
+    ],
+  });
+  assert.match(comItem, /• 1x KIT \$' LEVE 2/);
+  assert.match(comItem, /• 1x VALE R\$\$ 10/);
+  assert.equal(comItem.split('Grupo Alcina Maria.').length, 2, 'o fim da mensagem aparece uma vez só');
+});
+
 test('lista de itens tem teto: nota gigante corta com "e mais N", não estoura a URL', () => {
   // O caso real extremo: 64 linhas (máximo da base). O wa.me carrega a mensagem
   // na URL — sem teto, a nota máxima (2690 chars) arriscaria falhar calada.

@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { applicationDefault, cert, type Credential } from 'firebase-admin/app';
 
 /**
@@ -11,8 +13,31 @@ import { applicationDefault, cert, type Credential } from 'firebase-admin/app';
  * não for provisionado no console, o script apenas avisa.
  *
  * Uso: FIREBASE_SERVICE_ACCOUNT=... (ou GOOGLE_APPLICATION_CREDENTIALS=...)
- *      npm run publicar-rules -w @rota/api
+ *      npm run publicar-rules -w @rota/api -- firestore|storage|tudo
+ *
+ * O alvo é obrigatório, e o arquivo tem de estar commitado: o script publicava
+ * os DOIS arquivos como estavam no disco, e quem quisesse publicar só as rules
+ * do Firestore levava junto uma mudança do Storage ainda em edição.
  */
+
+const ALVOS = { firestore: ['firestore'], storage: ['storage'], tudo: ['firestore', 'storage'] } as const;
+const alvo = process.argv[2] as keyof typeof ALVOS | undefined;
+if (!alvo || !(alvo in ALVOS)) {
+  console.error('Uso: publicar-rules <firestore|storage|tudo>');
+  process.exit(1);
+}
+const publicarFirestore = (ALVOS[alvo] as readonly string[]).includes('firestore');
+const publicarStorage = (ALVOS[alvo] as readonly string[]).includes('storage');
+
+for (const arquivo of [publicarFirestore && 'firestore.rules', publicarStorage && 'storage.rules']) {
+  if (!arquivo) continue;
+  const caminho = fileURLToPath(new URL(`../../../${arquivo}`, import.meta.url));
+  const pendente = execFileSync('git', ['status', '--porcelain', '--', caminho], { encoding: 'utf8' }).trim();
+  if (pendente) {
+    console.error(`${arquivo} tem mudança fora de commit — publique só o que está commitado.`);
+    process.exit(1);
+  }
+}
 
 const conteudoSa = process.env.FIREBASE_SERVICE_ACCOUNT;
 const caminhoSa = process.env.GOOGLE_APPLICATION_CREDENTIALS;
@@ -97,16 +122,26 @@ async function publicar(arquivo: string, servico: string): Promise<boolean> {
   return true;
 }
 
-const firestoreOk = await publicar('firestore.rules', 'cloud.firestore');
-const storageOk = await publicar(
-  'storage.rules',
-  `firebase.storage/${projectId}.firebasestorage.app`,
-);
-if (!storageOk) {
+const firestoreOk = publicarFirestore ? await publicar('firestore.rules', 'cloud.firestore') : true;
+// O Storage só depois de o Firestore ter dado certo: falhar um e seguir com o
+// outro deixava as duas regras desencontradas.
+let storageOk = true;
+if (publicarStorage && firestoreOk) {
+  // As rules do Storage leem o Firestore (`firestore.get`, visivelPara): sem o
+  // papel no agente de serviço do Storage, o get falha em produção e o
+  // motorista perde todas as fotos. O console e o `firebase deploy` concedem
+  // o papel sozinhos; este script não.
   console.warn(
-    '⚠ Storage: publique de novo depois de provisionar o bucket no console ' +
-      '(Build → Storage → Começar).',
+    '⚠ Storage: confira ANTES que service-<número do projeto>@gcp-sa-firebasestorage.iam.gserviceaccount.com ' +
+      'tem o papel "Firebase Rules Firestore Service Agent" (IAM do projeto).',
   );
+  storageOk = await publicar('storage.rules', `firebase.storage/${projectId}.firebasestorage.app`);
+  if (!storageOk) {
+    console.warn(
+      '⚠ Storage: publique de novo depois de provisionar o bucket no console ' +
+        '(Build → Storage → Começar).',
+    );
+  }
 }
 
-process.exit(firestoreOk ? 0 : 1);
+process.exit(firestoreOk && storageOk ? 0 : 1);

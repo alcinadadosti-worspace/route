@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate';
-import type { EnderecoFiscal, GeoPonto } from '@rota/shared';
+import { dentroDeAlagoas, type EnderecoFiscal, type GeoPonto } from '@rota/shared';
 
 /**
  * Leitura da planilha `ConsultaPedidos_*.xlsx` que o ERP (GERA) exporta — a
@@ -497,11 +497,6 @@ export function extrairCoordenada(textos: Array<string | null | undefined>): Geo
     }
   }
   return null;
-}
-
-/** Mesma caixa do mapa offline e do OSRM (bbox de Alagoas com folga). */
-function dentroDeAlagoas(p: GeoPonto): boolean {
-  return p.lat >= -10.9 && p.lat <= -8.5 && p.lng >= -38.6 && p.lng <= -34.9;
 }
 
 function arred6(n: number): number {

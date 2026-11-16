@@ -1,4 +1,4 @@
-import { itensConhecidos, produtosDistintos, quantidadeDeItens, temCarga } from '@rota/shared';
+import { diaEmAlagoas, itensConhecidos, produtosDistintos, quantidadeDeItens, temCarga } from '@rota/shared';
 import type {
   ExcecaoRota,
   ParadaRota,
@@ -237,13 +237,18 @@ export function calcularProdutividade(
           const avisado = Boolean(parada && 'avisadoEm' in parada && parada.avisadoEm);
           if (avisado) m.ausenciasAvisados += 1;
           else m.ausenciasNaoAvisados += 1;
-          const doCliente = ausenciasPorClienteMapa.get(entrega.clienteId) ?? {
+          // A cliente da PARADA, que o servidor gravou na publicação, e não o
+          // `clienteId` que o aparelho escreve no registro: as rules amarram o
+          // pedido à rota, mas não a cliente, e um registro com a cliente
+          // trocada punha no topo das ausências quem nunca esteve na rota.
+          const clienteId = parada?.clienteId ?? entrega.clienteId;
+          const doCliente = ausenciasPorClienteMapa.get(clienteId) ?? {
             ausencias: 0,
             avisadas: 0,
           };
           doCliente.ausencias += 1;
           if (avisado) doCliente.avisadas += 1;
-          ausenciasPorClienteMapa.set(entrega.clienteId, doCliente);
+          ausenciasPorClienteMapa.set(clienteId, doCliente);
         }
         continue;
       }
@@ -305,8 +310,13 @@ export function calcularProdutividade(
 
   // 3. Conhecimento acrescentado. A janela aqui é a data do PRÓPRIO registro:
   // mapear não pertence a uma rota, pertence ao dia.
+  // O dia em Alagoas, não os 10 primeiros caracteres: o app grava em UTC
+  // (`toISOString`), e um pin confirmado às 21h30 saía no relatório do dia
+  // seguinte.
   const dentroDaJanela = (iso: string | null | undefined) => {
-    const dia = (iso ?? '').slice(0, 10);
+    const instante = iso ? new Date(iso) : null;
+    if (!instante || Number.isNaN(instante.getTime())) return false;
+    const dia = diaEmAlagoas(instante);
     return dia >= entrada.desde && dia <= entrada.ate;
   };
   for (const cliente of dados.clientes) {

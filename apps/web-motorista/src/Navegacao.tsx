@@ -23,7 +23,7 @@ import { LimiteDeErro } from './LimiteDeErro';
 import { DossieLocal } from './DossieLocal';
 import { Comprovante } from './Comprovante';
 import { useWakeLock } from './useWakeLock';
-import { usePosicao } from './usePosicao';
+import { usePosicao, type LeituraGps } from './usePosicao';
 import { useCompartilharPosicao } from './useCompartilharPosicao';
 import { useBussola } from './useBussola';
 import { GravadorTrilha } from './gravadorTrilha';
@@ -82,6 +82,9 @@ export function Navegacao({
     pedidoId: string,
     resultado: ResultadoEntrega,
     comprovante?: { recebidoPor?: string | null; foto?: Blob | null },
+    /** A leitura do `watchPosition` desta tela: vira a posição do registro
+     * quando a confirmação não espera o GPS (destino "a mapear"). */
+    leituraDaTela?: LeituraGps | null,
   ) => boolean | Promise<boolean>;
   aoFechar: () => void;
   /** Parâmetros de trilha já mesclados de config/geral (seção 11). */
@@ -370,7 +373,7 @@ export function Navegacao({
     // onde estava, com o comprovante preenchido na tela — e a gravação de
     // trilha, se houver, continua rodando: descartá-la num cancelamento seria
     // perder o rastro por uma pergunta.
-    const registrou = await aoResolver(parada.pedidoId, resultado, comprovante);
+    const registrou = await aoResolver(parada.pedidoId, resultado, comprovante, leitura);
     if (!registrou) return;
     if (gravando) encerrarGravacao(false);
     aoFechar();

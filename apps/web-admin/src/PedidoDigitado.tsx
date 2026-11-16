@@ -48,11 +48,16 @@ const MARCA = 'pedido-digitado';
  */
 export function PedidoDigitado({
   cds,
+  erroCds = null,
+  recarregarCds,
   cdInicial,
   enviar,
   aoFechar,
 }: {
   cds: Record<string, CentroDistribuicao>;
+  /** A lista de CDs não veio: sem ela não há o que escolher no seletor. */
+  erroCds?: string | null;
+  recarregarCds?: () => void;
   cdInicial: string;
   /** Manda ao servidor e põe no lote (fora do componente: trocar de aba no
    * meio não perde o resultado). */
@@ -122,6 +127,18 @@ export function PedidoDigitado({
             ))}
           </select>
           {erros.cdId && <span className="erro-campo">{erros.cdId}</span>}
+          {/* Sem isto o seletor ficava só com "— escolha —" e o salvar dizia
+              "Escolha o CD.", sem dizer que a lista não tinha chegado. */}
+          {opcoes.length === 0 && (
+            <span className="erro-campo">
+              {erroCds ? `Os CDs não carregaram (${erroCds.replace(/\.$/, '')}).` : 'Carregando os CDs…'}{' '}
+              {erroCds && recarregarCds && (
+                <button type="button" className="ligacao alvo-toque" onClick={recarregarCds}>
+                  Tentar de novo
+                </button>
+              )}
+            </span>
+          )}
         </label>
         {COLUNAS.map((c) => (
           <label key={c.campo} className={c.largo ? 'largo' : undefined}>

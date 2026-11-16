@@ -29,6 +29,12 @@ if (!id || !nome || !logradouro || !municipio) {
   );
   process.exit(1);
 }
+// Argumentos POSICIONAIS: esquecer um (o número, por exemplo) desloca todos, e
+// a cidade virava a UF. A UF de duas letras e o CEP de 8 dígitos pegam isso.
+if ((uf && !/^[A-Za-z]{2}$/.test(uf)) || (cep && !/^\d{5}-?\d{3}$/.test(cep))) {
+  console.error(`UF "${uf}" ou CEP "${cep}" fora do formato — algum argumento ficou faltando? Use "" para vazio.`);
+  process.exit(1);
+}
 
 const conteudo = process.env.FIREBASE_SERVICE_ACCOUNT;
 const app = initializeApp({
@@ -55,13 +61,28 @@ if (latManual && lngManual) {
     uf: uf ?? 'AL',
     cep: cep ?? '',
   };
-  const resultado = await geocodificador.geocodificar(endereco);
+  // A falha passageira da Google (cota, chave recusada, timeout) agora é
+  // exceção, não `null`: sem o catch o script morria com o stack em vez de
+  // dizer o que fazer.
+  const resultado = await geocodificador.geocodificar(endereco).catch((erro: unknown) => {
+    console.error(erro instanceof Error ? erro.message : String(erro));
+    return null;
+  });
   if (!resultado) {
     console.error('Geocodificação falhou — informe lat/lng manuais.');
     process.exit(1);
   }
   coordenada = resultado.coordenada;
   console.log(`Geocodificado (${resultado.precisa ? 'preciso' : 'IMPRECISO — confira o pin!'})`);
+}
+
+// Dentro do recorte do OSRM (o mesmo bbox do extrato de Alagoas). `-10,2808`
+// com vírgula virava NaN, gravado assim mesmo, e a montagem de rota do CD
+// inteiro quebrava no roteirizador; lat/lng trocados também passavam.
+const { lat, lng } = coordenada;
+if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -10.75 || lat > -8.6 || lng < -38.45 || lng > -35.05) {
+  console.error(`Coordenada ${lat}, ${lng} fora de Alagoas — use ponto decimal (-10.2808) e lat antes de lng.`);
+  process.exit(1);
 }
 
 await db

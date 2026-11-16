@@ -10,6 +10,7 @@ import {
   type ParadaRota,
   type Rota,
 } from '@rota/shared';
+import { numeroPtBr } from './formatos';
 
 /**
  * O roteiro em papel: o que o motorista sem app leva no caminhão. Este módulo
@@ -50,8 +51,6 @@ export interface Roteiro {
   observacao: string | null;
 }
 
-const numero = new Intl.NumberFormat('pt-BR', { maximumFractionDigits: 1 });
-
 /** `200` → `3h20`; `45` → `45 min`. */
 export function duracaoLegivel(minutos: number): string {
   const m = Math.max(0, Math.round(minutos));
@@ -65,7 +64,7 @@ function carga(p: { quantidadeMateriais?: number; volumes: number; pesoBrutoKg: 
     partes.push(`${p.quantidadeMateriais} produto${p.quantidadeMateriais === 1 ? '' : 's'}`);
   }
   if (p.volumes > 0) partes.push(`${p.volumes} vol`);
-  if (p.pesoBrutoKg > 0) partes.push(`${numero.format(p.pesoBrutoKg)} kg`);
+  if (p.pesoBrutoKg > 0) partes.push(`${numeroPtBr(p.pesoBrutoKg)} kg`);
   return partes.length > 0 ? partes.join(' · ') : 'carga não informada';
 }
 
@@ -97,14 +96,38 @@ function comum(p: ParadaRota | ExcecaoRota, clientes: Record<string, Cliente>) {
   };
 }
 
-/** Municípios da rota, do que mais aparece para o que menos — vira o título. */
+/**
+ * O município do endereço que a parada guarda — "rua, nº — bairro,
+ * MUNICÍPIO/UF", sem o bairro quando ele não existe (`enderecoEmLinha`).
+ * O que vem depois do ÚLTIMO travessão é o lugar; nele, o que vem depois da
+ * última vírgula. O regex antigo procurava ", X/UF" na linha inteira e, sem
+ * bairro, pegava o número da casa junto: "RUA X, 12 — PENEDO/AL" virava a
+ * cidade "12 — PENEDO".
+ */
+export function municipioDoEndereco(endereco: string): string | null {
+  const partes = endereco.split(' — ');
+  if (partes.length < 2) return null;
+  const lugar = /^(?:.*, )?([^,]+)\/[A-Z]{2}$/.exec(partes[partes.length - 1]!.trim());
+  return lugar?.[1]?.trim() || null;
+}
+
+/**
+ * Municípios da rota, do que mais aparece para o que menos — vira o título.
+ *
+ * Vale o endereço da PARADA, que é para onde o caminhão vai: com a entrega em
+ * local diverso escolhida na aba Decisões, o cadastro diz uma cidade e a
+ * parada outra, e o PDF de uma rota para Piaçabuçu saía "Rota … — PENEDO".
+ * Sendo a mesma cidade, fica a grafia do cadastro (a com acento).
+ */
 function municipios(rota: Rota, clientes: Record<string, Cliente>): string[] {
   const conta = new Map<string, { nome: string; n: number }>();
   for (const p of [...rota.paradas, ...(rota.excecoes ?? [])]) {
+    const daParada = municipioDoEndereco(p.endereco);
+    const doCadastro = clientes[p.clienteId]?.enderecoFiscal.municipio || null;
     const nome =
-      clientes[p.clienteId]?.enderecoFiscal.municipio ??
-      // Fallback: a parada guarda "rua — bairro, MUNICÍPIO/UF".
-      /, ([^,]+)\/[A-Z]{2}$/.exec(p.endereco)?.[1];
+      daParada && (!doCadastro || chaveDeMunicipio(doCadastro) !== chaveDeMunicipio(daParada))
+        ? daParada
+        : (doCadastro ?? daParada);
     if (!nome) continue;
     // Sem pontuação: "OLHO D'ÁGUA" e "OLHO DÁGUA" no título seriam duas cidades.
     const chave = chaveDeMunicipio(nome);
@@ -140,7 +163,7 @@ export function montarRoteiro(
     return {
       ...comum(p, clientes),
       marca: String(p.numero ?? i + 1).padStart(2, '0'),
-      estimativa: `${numero.format(km)} km do CD · ~${duracaoLegivel(p.etaMin)} de direção`,
+      estimativa: `${numeroPtBr(km)} km do CD · ~${duracaoLegivel(p.etaMin)} de direção`,
       aviso: p.precisaMapear ? 'Ponto aproximado no mapa — confirme o local com a cliente' : null,
     };
   });
@@ -157,7 +180,7 @@ export function montarRoteiro(
   const resumo = [
     `${rota.paradas.length} parada${rota.paradas.length === 1 ? '' : 's'}`,
     ...(excecoes.length > 0 ? [`${excecoes.length} exceç${excecoes.length === 1 ? 'ão' : 'ões'}`] : []),
-    `${numero.format(rota.distanciaTotalKm)} km`,
+    `${numeroPtBr(rota.distanciaTotalKm)} km`,
     `~${duracaoLegivel(rota.duracaoTotalMin)} de direção`,
     rota.retornaAoCd ? 'volta ao CD' : 'termina na última parada',
   ].join(' · ');

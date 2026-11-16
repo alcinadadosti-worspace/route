@@ -6,8 +6,9 @@ import { publicarRota } from './publicar.js';
 import { enderecoEmLinha } from './previa.js';
 import { removerPedido, removerRota } from './remover.js';
 import { darBaixa } from './baixa.js';
-import { reconciliarComEntregas } from './reconciliar.js';
+import { reconciliarComEntregas, sinalDeConfirmacaoPerdida } from './reconciliar.js';
 import { previaDeRota } from './previa.js';
+import { criarApp } from '../app.js';
 import { calcularProdutividade } from '../produtividade.js';
 import { RepositorioMemoria } from '../db/repositorio.js';
 
@@ -397,6 +398,42 @@ test('publicar grava o km desde o CD e deixa o motorista ver os clientes da rota
   }
 });
 
+test('km desde o CD soma os metros crus: pernas curtas não somem no arredondamento', async () => {
+  // 40 casas a 140 m uma da outra: somar o 0,1 km já arredondado de cada perna
+  // dava 4,0 km na última parada de uma rota de 5,6 km.
+  const repo = new RepositorioMemoria();
+  const ids: string[] = [];
+  for (let i = 1; i <= 40; i++) {
+    await repo.salvarCliente(`c${i}`, cliente(`C${i}`, { lat: -9.9 - i / 1000, lng: -36.3 }));
+    await repo.salvarPedido(`p${i}`, pedido(`c${i}`, 100 + i, 'pronto_para_rota'));
+    ids.push(`p${i}`);
+  }
+  const curtas = (async (url: string) => {
+    const pontos = decodeURIComponent(url).split('/driving/')[1]!.split('?')[0]!.split(';').length;
+    const legs = Array.from({ length: pontos - 1 }, () => ({ distance: 140, duration: 30 }));
+    return { ok: true, status: 200, json: async () => ({ code: 'Ok', routes: [{ geometry: 'g', distance: legs.length * 140, duration: legs.length * 30, legs }] }) };
+  }) as unknown as typeof fetch;
+  const r = await publicarRota({ ...ENTRADA, pedidoIds: ids, retornaAoCd: false }, repo, criarClienteOsrm('http://osrm.local', curtas)!);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(r.rota.paradas.at(-1)!.kmDoCd, 5.6);
+  assert.equal(r.rota.paradas[0]!.kmDoCd, 0.1);
+});
+
+test('pedido apagado entre a coleta e a releitura da publicação é 409, não 500', async () => {
+  const repo = await cenario();
+  const ler = repo.obterPedido.bind(repo);
+  let leiturasDoP1 = 0;
+  repo.obterPedido = async (id) => {
+    if (id === 'p1' && ++leiturasDoP1 === 2) await repo.apagarPedido('p1');
+    return ler(id);
+  };
+  const r = await publicarRota({ ...ENTRADA, pedidoIds: ['p1', 'p2'] }, repo, osrmLento(0));
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.status, 409);
+  assert.equal((await repo.listarRotas()).length, 0);
+});
+
 test('pedido que volta da rota com o endereço em revisão vai para Decisões, não "pronto"', async () => {
   // O cliente mudou de endereço com o caminhão na rua: voltando "pronto", a
   // rota seguinte era otimizada no ponto ANTIGO e imprimia o endereço NOVO.
@@ -454,6 +491,65 @@ test('confirmação do app recusada em bloco volta para a rota pelo registro de 
   assert.equal((await repo.obterPedido('p2'))!.status, 'insucesso');
   // De novo não faz nada: o que já tem resultado não é reescrito.
   assert.deepEqual(await reconciliarComEntregas(repo, r.rotaId), { ok: true, aplicadas: 0 });
+});
+
+test('sinal de confirmação perdida: duplicata não liga para sempre, baixa no painel não esconde', async () => {
+  const contar = (n: number) => async () => n;
+  const baixa = { em: '2026-10-29T10:00:00-03:00', por: 'admin' };
+  // Sem parada em rota não há o que aplicar — nem conta.
+  let contou = false;
+  assert.equal(
+    await sinalDeConfirmacaoPerdida([{ status: 'entregue' }], async () => ((contou = true), 9)),
+    null,
+  );
+  assert.equal(contou, false);
+  // p1 com baixa no painel (sem registro) e p2 com a confirmação recusada: o
+  // sinal antigo fazia 1 > 1 e nunca reconciliava.
+  assert.ok(await sinalDeConfirmacaoPerdida([{ status: 'entregue', baixaNoPainel: baixa }, { status: 'em_rota' }], contar(1)));
+  // Tudo refletido: sem sinal.
+  assert.equal(await sinalDeConfirmacaoPerdida([{ status: 'entregue' }, { status: 'em_rota' }], contar(1)), null);
+  // A assinatura muda quando uma parada volta a "em rota" com a mesma contagem.
+  const antes = await sinalDeConfirmacaoPerdida([{ status: 'entregue' }, { status: 'em_rota' }], contar(2));
+  const depois = await sinalDeConfirmacaoPerdida([{ status: 'em_rota' }, { status: 'em_rota' }], contar(2));
+  assert.ok(antes && depois && antes !== depois);
+});
+
+test('acompanhamento: registro duplicado não faz reler as entregas a cada volta', async () => {
+  // Confirmação recusada, o motorista confirma de novo: dois registros do p1.
+  // O count() do Firestore conta os dois, e o sinal antigo ficava ligado até a
+  // rota fechar — cada volta de 20 s, em cada aba, relia todas as entregas.
+  const repo = await cenario();
+  const r = await publicarRota({ ...ENTRADA, pedidoIds: ['p1', 'p2'] }, repo, osrmLento(0));
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const registro = { pedidoId: 'p1', rotaId: r.rotaId, clienteId: 'c1', resultado: 'entregue' as const, posicaoConfirmacao: null, gravadaPor: 'motorista-demo' };
+  repo.entregas.push({ ...registro, confirmadaEm: '2026-10-16T10:00:00Z' }, { ...registro, confirmadaEm: '2026-10-16T10:01:00Z' });
+  await reconciliarComEntregas(repo, r.rotaId);
+
+  const app = await criarApp({ repo });
+  let leituras = 0;
+  const listar = repo.listarEntregasDaRota.bind(repo);
+  repo.listarEntregasDaRota = async (id) => ((leituras += 1), listar(id));
+  for (let volta = 0; volta < 3; volta++) {
+    const resp = await app.inject({ method: 'GET', url: '/api/acompanhamento' });
+    assert.equal(resp.statusCode, 200);
+  }
+  assert.ok(leituras <= 1, `releu as entregas ${leituras} vezes`);
+  await app.close();
+});
+
+test('prévia recusa pedido pronto de cliente com mudança de endereço em aberto', async () => {
+  // Última trava: a parada imprimiria o endereço NOVO e navegaria para o
+  // ponto do ANTIGO.
+  const repo = await cenario();
+  const c1 = (await repo.obterCliente('c1'))!;
+  await repo.salvarCliente('c1', { ...c1, enderecoEmRevisao: { ...c1.enderecoFiscal, logradouro: 'RUA VELHA' } });
+  const r = await previaDeRota({ pedidoIds: ['p1', 'p2'], cdId: 'penedo' }, repo, osrmLento(0));
+  assert.equal(r.ok, false);
+  if (!r.ok) {
+    assert.equal(r.status, 422);
+    assert.match(r.erro, /Nota 101: o endereço de MARIA mudou/);
+  }
 });
 
 test('prévia com id que não é texto (ou tem barra) é 400, não 500', async () => {

@@ -36,24 +36,45 @@ const app = initializeApp({
 const auth = getAuth(app);
 const db = getFirestore(app);
 
+// Reexecutado para TROCAR A SENHA (é o uso real): antes ele regravava o nome
+// com o e-mail quando o nome não vinha, reativava quem tinha sido desativado e
+// trocava o papel sem derrubar os tokens (o papel antigo valia por até 1 h). E
+// qualquer erro do updateUser (senha curta) caía no catch do "não existe" e
+// morria com "email already exists", que não diz nada.
+const existente = await auth.getUserByEmail(email).catch((erro: { code?: string }) => {
+  if (erro?.code === 'auth/user-not-found') return null;
+  throw erro;
+});
+
 let uid: string;
-try {
-  const existente = await auth.getUserByEmail(email);
+if (existente) {
   uid = existente.uid;
   await auth.updateUser(uid, { password: senha });
   console.log(`Usuário já existia (${uid}) — senha atualizada.`);
-} catch {
+} else {
   const novo = await auth.createUser({ email, password: senha, displayName: nome ?? email });
   uid = novo.uid;
   console.log(`Usuário criado: ${uid}`);
 }
 
+const papelAnterior = existente?.customClaims?.papel;
 await auth.setCustomUserClaims(uid, { papel });
-await db.collection('usuarios').doc(uid).set({
-  nome: nome ?? email,
-  papel,
-  ativo: true,
-});
+if (existente && papelAnterior !== papel) {
+  await auth.revokeRefreshTokens(uid);
+  console.log(`Papel mudou (${papelAnterior ?? 'nenhum'} → ${papel}): sessões abertas encerradas.`);
+}
+
+const docUsuario = db.collection('usuarios').doc(uid);
+const atual = (await docUsuario.get()).data();
+await docUsuario.set(
+  {
+    papel,
+    ...(nome ? { nome } : atual?.nome ? {} : { nome: email }),
+    ...(atual ? {} : { ativo: true }),
+  },
+  { merge: true },
+);
+if (atual?.ativo === false) console.log('⚠ A conta continua DESATIVADA em usuarios/ — o script não reativa.');
 
 console.log(`Papel '${papel}' aplicado (custom claim + usuarios/${uid}).`);
 process.exit(0);

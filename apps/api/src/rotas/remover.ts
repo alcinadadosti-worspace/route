@@ -18,30 +18,6 @@ export type ResultadoRemocao =
   | { ok: true; rotaApagada?: string }
   | { ok: false; status: number; erro: string };
 
-/** Para onde volta o pedido que sai da rota — a regra pura mora no shared
- * (`voltaParaAFila`: ponto do cliente ou override de entrega, e a revisão de
- * endereço aberta); aqui só se busca o cliente. */
-async function voltaDoPedido(repo: Repositorio, pedido: Pedido): Promise<Partial<Pedido>> {
-  const cliente = await repo.obterCliente(pedido.clienteId);
-  const volta = voltaParaAFila(pedido, cliente);
-  return { status: volta.status, ...(volta.enderecoAnterior ? { enderecoAnterior: volta.enderecoAnterior } : {}) };
-}
-
-/** Pedidos de uma rota que deixou de existir voltam ao estado de antes da
- * publicação: pronto, ou pendente de mapeamento se ainda não têm ponto.
- *
- * Só os que AINDA são desta rota. O que teve baixa "não entregue" já voltou à
- * fila e pode estar noutra rota agora; devolvê-lo de novo o soltaria de lá —
- * reproduzido: o pedido ficava livre com a rota nova ainda o levando, e uma
- * terceira publicação o punha em duas rotas vivas. */
-async function devolverAFila(repo: Repositorio, rotaId: string, pedidoIds: string[]): Promise<void> {
-  for (const id of pedidoIds) {
-    const pedido = await repo.obterPedido(id);
-    if (!pedido || pedido.status !== 'em_rota' || pedido.rotaId !== rotaId) continue;
-    await repo.salvarPedido(id, { ...pedido, ...(await voltaDoPedido(repo, pedido)), rotaId: null });
-  }
-}
-
 const executada = (p: { status: Pedido['status'] }) => p.status === 'entregue' || p.status === 'insucesso';
 
 /**
@@ -64,24 +40,45 @@ const executada = (p: { status: Pedido['status'] }) => p.status === 'entregue' |
  * Tudo numa transação na rota: a baixa também é, e as duas lado a lado sem
  * isso deixavam a baixa recém-gravada ser sobrescrita pela rota lida antes
  * dela (parada de volta a "em rota" com o pedido já entregue).
+ *
+ * O caminho (com rota ou sem) é escolhido por uma leitura solta; se o pedido
+ * entrou numa rota ou saiu dela até a hora de gravar, relê e escolhe de novo.
  */
 export async function removerPedido(
   repo: Repositorio,
   pedidoId: string,
   registro: { motivo: string } = { motivo: 'apagado no painel' },
 ): Promise<ResultadoRemocao> {
+  for (let tentativa = 0; tentativa < 3; tentativa++) {
+    const r = await tentarRemoverPedido(repo, pedidoId, registro);
+    if (r) return r;
+  }
+  return { ok: false, status: 409, erro: 'O pedido mudou de rota enquanto era apagado — atualize a tela e tente de novo' };
+}
+
+/** Uma tentativa; null quando o pedido mudou de rota no meio. */
+async function tentarRemoverPedido(
+  repo: Repositorio,
+  pedidoId: string,
+  registro: { motivo: string },
+): Promise<ResultadoRemocao | null> {
   const pedido = await repo.obterPedido(pedidoId);
   if (!pedido) return { ok: false, status: 404, erro: 'Pedido não encontrado' };
   if (executada(pedido)) return historico(pedido);
+  const rotaLida = pedido.rotaId ?? null;
 
-  if (pedido.rotaId) {
-    const rotaId = pedido.rotaId;
-    const r = await repo.transacaoNaRota<ResultadoRemocao>(rotaId, async (rota, ler) => {
+  if (rotaLida) {
+    const rotaId = rotaLida;
+    const r = await repo.transacaoNaRota<ResultadoRemocao | null>(rotaId, async (rota, ler) => {
       // Relido dentro da transação: uma baixa pode ter chegado depois da
       // primeira leitura.
       const atual = await ler.pedido(pedidoId);
       if (!atual) return { gravar: false, resultado: { ok: false, status: 404, erro: 'Pedido não encontrado' } };
       if (executada(atual)) return { gravar: false, resultado: historico(atual) };
+      // Saiu desta rota no meio (baixa "não entregue" o devolve à fila, e ele
+      // pode já estar noutra): mexer aqui tiraria do histórico a parada dele e
+      // deixaria a rota nova com uma parada sem pedido.
+      if (atual.rotaId !== rotaId) return { gravar: false, resultado: null };
 
       const paradas = rota.paradas.filter((p) => p.pedidoId !== pedidoId);
       const excecoes = (rota.excecoes ?? []).filter((e) => e.pedidoId !== pedidoId);
@@ -120,15 +117,21 @@ export async function removerPedido(
       };
       return { gravar: true, rota: nova, pedidos: {}, apagarPedidos: [pedidoId], resultado: { ok: true } };
     });
-    // r === null: a rota não existe mais — o pedido apontava para o nada.
+    // r === null: a rota não existe mais — o pedido apontava para o nada, e
+    // cai no apagar simples abaixo.
     if (r) {
-      if (r.resultado.ok && r.resultado.rotaApagada) await repo.apagarPosicao(rotaId);
+      if (r.resultado?.ok && r.resultado.rotaApagada) await repo.apagarPosicao(rotaId);
       return r.resultado;
     }
   }
 
-  await repo.apagarPedido(pedidoId);
-  return { ok: true };
+  // Só se continua onde foi lido: uma publicação que confirmou no meio o pôs
+  // numa rota, e apagá-lo deixaria lá uma parada sem pedido.
+  const apagou = await repo.apagarPedidoSe(
+    pedidoId,
+    (atual) => !executada(atual) && (atual.rotaId ?? null) === rotaLida,
+  );
+  return apagou ? { ok: true } : null;
 }
 
 function historico(pedido: Pedido): ResultadoRemocao {
@@ -147,35 +150,68 @@ function historico(pedido: Pedido): ResultadoRemocao {
  * deixaria os registros de entrega apontando para uma rota que não existe, e o
  * Admin Estoque perderia a memória do dia. Quando há entrega, o que se quer é
  * remover UMA parada (removerPedido), não a rota.
+ *
+ * Conferir, devolver e apagar acontecem numa transação só na rota. Antes a
+ * conferência era uma leitura solta e os pedidos voltavam um a um (~0,4 s
+ * cada): uma baixa ou confirmação do app que chegasse no meio passava, e a
+ * rota era apagada com o pedido já entregue apontando para ela — reproduzido
+ * com a baixa real intercalada. E uma falha no meio deixava a rota viva com
+ * parte dos pedidos já "prontos", publicáveis numa segunda rota.
  */
 export async function removerRota(repo: Repositorio, rotaId: string): Promise<ResultadoRemocao> {
   if (!FORMATO_ROTA_ID.test(rotaId ?? '')) {
     return { ok: false, status: 404, erro: 'Rota não encontrada' };
   }
-  const rota = await repo.obterRota(rotaId);
-  if (!rota) return { ok: false, status: 404, erro: 'Rota não encontrada' };
+  const r = await repo.transacaoNaRota<ResultadoRemocao>(rotaId, async (rota, ler) => {
+    const recusa = (executadas: number) => ({
+      gravar: false as const,
+      resultado: {
+        ok: false as const,
+        status: 409,
+        erro: `A rota já tem ${executadas} parada(s) executada(s) — apagá-la perderia o histórico do dia. Remova o pedido específico, se for o caso.`,
+      },
+    });
+    const executadas = [...rota.paradas, ...(rota.excecoes ?? [])].filter(executada).length;
+    if (executadas > 0) return recusa(executadas);
 
-  const executadas = [...rota.paradas, ...(rota.excecoes ?? [])].filter(executada).length;
-  if (executadas > 0) {
-    return {
-      ok: false,
-      status: 409,
-      erro: `A rota já tem ${executadas} parada(s) executada(s) — apagá-la perderia o histórico do dia. Remova o pedido específico, se for o caso.`,
-    };
-  }
+    // Lidos em paralelo: em série, uma rota rural com centenas de exceções
+    // seguraria a transação por dezenas de segundos.
+    const ids = [...rota.paradas.map((p) => p.pedidoId), ...(rota.excecoes ?? []).map((e) => e.pedidoId)];
+    const lidos = await Promise.all(ids.map((id) => ler.pedido(id)));
+    // Só os que AINDA são desta rota. O que teve baixa "não entregue" já
+    // voltou à fila e pode estar noutra rota agora; devolvê-lo de novo o
+    // soltaria de lá — reproduzido: o pedido ficava livre com a rota nova
+    // ainda o levando, e uma terceira publicação o punha em duas rotas vivas.
+    const daRota = ids.flatMap((id, i) => {
+      const pedido = lidos[i];
+      return pedido && pedido.rotaId === rotaId ? [{ id, pedido }] : [];
+    });
+    // O pedido manda, além da parada: a confirmação do app grava os dois no
+    // mesmo lote, mas uma divergência não pode custar o histórico.
+    const executadosNoPedido = daRota.filter((x) => executada(x.pedido)).length;
+    if (executadosNoPedido > 0) return recusa(executadosNoPedido);
 
-  // Os pedidos voltam ao estado de antes da publicação. Sem isso ficariam
-  // `em_rota` para sempre, apontando para uma rota inexistente, e nunca mais
-  // entrariam numa rota nova.
-  await devolverAFila(repo, rotaId, [
-    ...rota.paradas.map((p) => p.pedidoId),
-    ...(rota.excecoes ?? []).map((e) => e.pedidoId),
-  ]);
-
-  await repo.apagarRota(rotaId);
+    const aDevolver = daRota.filter((x) => x.pedido.status === 'em_rota');
+    const clientes = await Promise.all(aDevolver.map((x) => ler.cliente(x.pedido.clienteId)));
+    // Os pedidos voltam ao estado de antes da publicação. Sem isso ficariam
+    // `em_rota` para sempre, apontando para uma rota inexistente, e nunca mais
+    // entrariam numa rota nova. Só os campos que mudam: gravar o doc inteiro
+    // lido antes apagava o que outra tela mudou no meio.
+    const pedidos: Record<string, Partial<Pedido>> = {};
+    aDevolver.forEach(({ id, pedido }, i) => {
+      const volta = voltaParaAFila(pedido, clientes[i]);
+      pedidos[id] = {
+        status: volta.status,
+        rotaId: null,
+        ...(volta.enderecoAnterior ? { enderecoAnterior: volta.enderecoAnterior } : {}),
+      };
+    });
+    return { gravar: true, rota: null, pedidos, resultado: { ok: true, rotaApagada: rotaId } };
+  });
+  if (!r) return { ok: false, status: 404, erro: 'Rota não encontrada' };
   // A posição compartilhada morre com a rota: dado de localização não pode
   // sobreviver ao motivo que o justificava, e sem isto ele viraria lixo
   // permanente numa coleção que ninguém mais lê.
-  await repo.apagarPosicao(rotaId);
-  return { ok: true, rotaApagada: rotaId };
+  if (r.resultado.ok) await repo.apagarPosicao(rotaId);
+  return r.resultado;
 }

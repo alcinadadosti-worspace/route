@@ -1,4 +1,4 @@
-import { telefoneLegivel, type ClienteACompletar, type RevendedoraCandidata } from '@rota/shared';
+import { normalizarTelefone, telefoneLegivel, type ClienteACompletar, type RevendedoraCandidata } from '@rota/shared';
 import type { DadosDoCliente } from './api';
 
 /**
@@ -73,6 +73,44 @@ export function corpoDoFormulario(
   return corpo;
 }
 
+/** O mesmo número, escrito de um jeito ou de outro ("+5582…" e "(82) …"). */
+function mesmoTelefone(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const chave = (t: string) => normalizarTelefone(t) ?? t.replace(/\D/g, '');
+  return chave(a) === chave(b);
+}
+
+/**
+ * O corpo do "Não é ela — desligar". Mandar só `{ codigo: null }` desfazia a
+ * ligação e deixava no cliente o que o "É ela" tinha copiado da homônima: o
+ * telefone (o aviso de chegada e o recibo pelo WhatsApp seguiam indo para
+ * OUTRA pessoa), a referência dela como "como chegar" e o papel dela. E o
+ * servidor devolve o cliente à lista de completar: o formulário reabria
+ * preenchido com o dado da outra pessoa, com cara de dado legítimo.
+ *
+ * Só sai o que é IGUAL ao da revendedora desligada: o telefone e a referência
+ * que o Admin pôs à mão (diferentes dos dela) são dele e ficam; o que está
+ * digitado no formulário e não foi salvo vai junto, em vez de sumir com ele.
+ * Papel salvo desconhecido (`undefined`) não é tocado.
+ */
+export function corpoDoDesligar(
+  inicial: CamposDoFormulario,
+  atual: CamposDoFormulario,
+  salvo: { telefone: string | null; observacoes: string; papel?: string | null },
+  desligada: Pick<RevendedoraCandidata, 'telefone' | 'referencia' | 'papel'> | null,
+): DadosDoCliente {
+  const corpo: DadosDoCliente = { ...corpoDoFormulario(inicial, atual, null), codigo: null };
+  if (!desligada) return corpo;
+  if (corpo.telefone === undefined && mesmoTelefone(salvo.telefone, desligada.telefone)) corpo.telefone = '';
+  const referencia = desligada.referencia?.trim();
+  if (corpo.observacoes === undefined && referencia && salvo.observacoes.trim() === referencia) {
+    corpo.observacoes = '';
+  }
+  const papel = desligada.papel?.trim();
+  if (papel && salvo.papel?.trim() === papel) corpo.papel = null;
+  return corpo;
+}
+
 /** Algo digitado ou escolhido que ainda não foi salvo? */
 export function formularioAlterado(
   inicial: CamposDoFormulario,
@@ -91,7 +129,10 @@ export function resumoDoSalvo(corpo: DadosDoCliente, telefoneFinal: string | nul
   if (corpo.telefone !== undefined) {
     partes.push(telefoneFinal ? `telefone ${telefoneLegivel(telefoneFinal)}` : 'telefone apagado');
   }
-  if (corpo.observacoes !== undefined) partes.push('referência');
+  if (corpo.observacoes !== undefined) partes.push(corpo.observacoes.trim() ? 'referência' : 'referência apagada');
+  if (corpo.papel === null) partes.push('papel apagado');
   if (corpo.codigo) partes.push(`ligado ao cód. ${corpo.codigo}`);
+  // Só o desligar: o resumo saía " — salvo.", sem dizer o que foi feito.
+  if (corpo.codigo === null) partes.push('desligado da revendedora');
   return `${partes.join(', ')} — salvo.`;
 }

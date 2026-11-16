@@ -1,11 +1,12 @@
 import { Girando } from './Carregando';
 import { useEffect, useState } from 'react';
 import { telefoneLegivel, type Cliente, type ClienteACompletar, type RevendedoraCandidata } from '@rota/shared';
-import { candidatasDoCliente, salvarDadosDoCliente, type DadosDoCliente } from './api';
+import { buscarNaBase, candidatasDoCliente, salvarDadosDoCliente, type DadosDoCliente } from './api';
 import { marcarAlteracao } from './alteracoesPendentes';
 import {
   camposIniciais,
   clienteDoErp,
+  corpoDoDesligar,
   corpoDoFormulario,
   formularioAlterado,
   trocarEscolhida,
@@ -30,7 +31,9 @@ export function CompletarDados({
   aoConcluir,
   aoCancelar,
 }: {
-  cliente: ClienteACompletar;
+  /** `papel`: o salvo no cliente, quando a tela o conhece (a aba Clientes) —
+   * o desligar só o tira se for o da revendedora desligada. */
+  cliente: ClienteACompletar & { papel?: string | null };
   /** Ainda na lista de "completar dados" (`Cliente.completarDados`). Na aba
    * Clientes o mesmo formulário serve para corrigir quem já está completo. */
   pendente?: boolean;
@@ -89,6 +92,35 @@ export function CompletarDados({
     }
   }
 
+  /**
+   * "Não é ela": o telefone, a referência e o papel que o "É ela" copiou da
+   * revendedora saem junto (ver `corpoDoDesligar`). Os dados dela vêm da
+   * lista de homônimas; não estando lá, da base pelo código — sem conferir,
+   * desligar deixaria o dado da outra pessoa no cliente.
+   */
+  async function desligar(codigo: string) {
+    setSalvando(true);
+    setErro(null);
+    let ligada: RevendedoraCandidata | null;
+    try {
+      ligada =
+        candidatas?.find((c) => c.codigo === codigo) ??
+        (await buscarNaBase(codigo)).find((c) => c.codigo === codigo) ??
+        null;
+    } catch (e) {
+      setErro(
+        `Não deu para conferir o telefone da revendedora cód. ${codigo} antes de desligar${
+          e instanceof Error ? ` (${e.message.replace(/\.$/, '')})` : ''
+        }. Tente de novo.`,
+      );
+      setSalvando(false);
+      return;
+    }
+    const semEscolha = escolhida ? antesDaEscolha : campos;
+    const salvo = { telefone: cliente.telefone, observacoes: cliente.observacoes, papel: cliente.papel };
+    await enviar(corpoDoDesligar(inicial, semEscolha, salvo, ligada));
+  }
+
   return (
     <div className="decisao">
       <div className="decisao-cabecalho">
@@ -132,7 +164,7 @@ export function CompletarDados({
           {cliente.codigoErp && (
             <div className="decisao-aviso" style={{ marginTop: 12 }}>
               Ligado à revendedora cód. {cliente.codigoErp}: os pedidos dela caem neste cliente.{' '}
-              <button className="ligacao alvo-toque" disabled={salvando} onClick={() => void enviar({ codigo: null })}>
+              <button className="ligacao alvo-toque" disabled={salvando} onClick={() => void desligar(cliente.codigoErp!)}>
                 Não é ela — desligar
               </button>
             </div>

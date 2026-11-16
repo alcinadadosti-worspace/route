@@ -8,6 +8,7 @@ import {
   type Cliente,
   type Pedido,
   type RelatorioImportacao,
+  type StatusMapeamento,
   type StatusPedido,
 } from '@rota/shared';
 import {
@@ -16,6 +17,8 @@ import {
   lerPlanilha,
   type LinhaPlanilha,
 } from './planilha.js';
+import { nomeComDocumento } from './documento-no-nome.js';
+import { enderecoEhMaisNovo } from './endereco-mais-novo.js';
 import type { Repositorio } from '../db/repositorio.js';
 import { removerPedido } from '../rotas/remover.js';
 import { FORMATO_CODIGO_PEDIDO } from '../rotas/comum.js';
@@ -161,12 +164,22 @@ export async function importarLinhas(
   /** Pedido que JÁ existia (entrou antes pela planilha) e agora veio num
    * romaneio: ganha o número da folha, senão a busca por ela não o achava. */
   const romaneioDosRepetidos = new Map<string, string>();
+  /** Ponto (pin do cadastro, rebaixamento) de cliente que JÁ estava no banco:
+   * gravado depois do lote, só se o status ainda é o lido. */
+  const pontosCondicionais = new Map<string, { seStatus: StatusMapeamento[]; dados: Partial<Cliente> }>();
+  /** Um aviso de nome-documento por cliente, não por linha. */
+  const nomeAlertado = new Set<string>();
   let pinsDoCadastro = 0;
   let aGeocodificar = 0;
 
   for (const linha of linhas) {
     relatorio.total += 1;
     const rotulo = `pedido ${linha.codigoPedido}`;
+    // CPF ou e-mail no NomePessoa (a regra do leitor do cadastro): o documento
+    // não vai para o cliente, para o relatório nem para a tela do motorista —
+    // mas o pedido ENTRA. Travar a entrega por causa do nome seria pior.
+    const nomeEhDocumento = nomeComDocumento(linha.nome);
+    const nome = nomeExibivel(linha);
 
     // Fora de Alagoas não se atende (decisão do usuário): rejeita com motivo,
     // em vez de importar um destino que nenhuma rota alcança.
@@ -236,7 +249,7 @@ export async function importarLinhas(
         // saber qual vale, e o ativo já está na fila de gravação. Fica e avisa.
         relatorio.alertas.push({
           clienteId: linha.pessoa,
-          nome: linha.nome,
+          nome,
           mensagem: `Pedido ${linha.codigoPedido} aparece ativo E cancelado na mesma planilha — ficou importado. Confira no ERP e, se estiver cancelado, apague pela aba Pedidos.`,
         });
       }
@@ -246,7 +259,7 @@ export async function importarLinhas(
     if (canceladosAqui.has(linha.codigoPedido)) {
       relatorio.alertas.push({
         clienteId: linha.pessoa,
-        nome: linha.nome,
+        nome,
         mensagem: `Pedido ${linha.codigoPedido} aparece cancelado E ativo na mesma planilha — ficou como cancelado. Confira no ERP.`,
       });
       continue;
@@ -313,7 +326,7 @@ export async function importarLinhas(
 
     if (!existente) {
       cliente = {
-        nome: linha.nome,
+        nome,
         // Sem CPF na planilha (de propósito — LGPD agradece): o código do ERP
         // identifica a revendedora em qualquer conversa com o Admin Estoque.
         // Fora da base não há código: o id é um hash de 64 letras, que na
@@ -358,7 +371,7 @@ export async function importarLinhas(
       //
       // E só o endereço MAIS NOVO: com planilhas soltas fora de ordem, a mais
       // velha processada por último fazia o endereço regredir.
-      const maisNova = !existente.enderecoDe || (linha.emitidoEm ?? '') >= existente.enderecoDe;
+      const maisNova = enderecoEhMaisNovo(linha.emitidoEm, existente.enderecoDe);
       const atualizaEndereco = linhaDeRota && !linha.entregueNoErp && maisNova;
       const mudouDeLugar =
         atualizaEndereco &&
@@ -367,7 +380,11 @@ export async function importarLinhas(
       const revisao = existente.enderecoEmRevisao ?? (mudouDeLugar ? existente.enderecoFiscal : null);
       enderecoAnterior = revisao;
 
-      const campos: Partial<Cliente> = { nome: linha.nome };
+      const campos: Partial<Cliente> = {};
+      // Nome com documento (CPF, e-mail) não vai por cima do nome bom que o
+      // cliente já tinha; o que já estava gravado como documento é trocado.
+      if (!nomeEhDocumento) campos.nome = linha.nome;
+      else if (nomeComDocumento(existente.nome)) campos.nome = nome;
       // Telefone: só PREENCHE quem não tem. A coluna Telefone da planilha é o
       // residencial primeiro (nem sempre o celular, nem sempre mais novo): por
       // cima do que o cliente tinha, trocava celular por fixo e desfazia o
@@ -395,22 +412,43 @@ export async function importarLinhas(
       // não servem — o cliente ficava "RUA A" com o GPS do sítio, como ponto
       // exato, e o pedido saía pronto para a porta errada.
       const doMesmoLugar = !enderecosDivergem(campos.enderecoFiscal ?? existente.enderecoFiscal, endereco);
+      const ponto: Partial<Cliente> = {};
       if (doMesmoLugar && !existente.coordenada && pinDoCadastro && !descartado) {
-        campos.coordenada = pinDoCadastro;
-        campos.statusMapeamento = 'geocodificado';
+        ponto.coordenada = pinDoCadastro;
+        ponto.statusMapeamento = 'geocodificado';
         pinsDoCadastro += 1;
       }
       // Referência alimenta o dossiê, mas NUNCA por cima do que o motorista
       // escreveu: o conhecimento de quem foi lá vale mais que o cadastro.
       if (doMesmoLugar && referencia && !existente.observacoes) campos.observacoes = referencia;
 
-      cliente = { ...existente, ...campos };
+      cliente = { ...existente, ...campos, ...ponto };
       // Cliente que NASCEU nesta remessa continua com a escrita completa: só
       // acumula os campos por cima, sem virar `merge` de um doc que ainda não
       // existe no banco.
       const anterior = escritasDeCliente.get(linha.pessoa);
+      const nasceuNestaRemessa = anterior !== undefined && !anterior.merge;
+      // O PONTO de quem já estava no banco vai por gravação condicional, nunca
+      // no merge: a decisão saiu da leitura do início da remessa, e um pin que
+      // o motorista confirmasse nesse meio era trocado pelo GPS do cadastro —
+      // o cliente ficava `geocodificado`, com `mapeadoPor` do motorista.
+      //
+      // E vai JUNTO com o endereço desta linha, a que ele pertence: a condicional
+      // é gravada antes do lote, e se o lote falhasse depois sobrava o pin do
+      // endereço novo no endereço velho — a reimportação via "cliente com ponto
+      // + endereço diferente" e abria uma revisão falsa na aba Decisões.
+      if (!nasceuNestaRemessa && ponto.coordenada) {
+        const doLugar: Partial<Cliente> = {};
+        if (campos.enderecoFiscal) {
+          doLugar.enderecoFiscal = campos.enderecoFiscal;
+          doLugar.enderecoEmRevisao = campos.enderecoEmRevisao ?? null;
+          if (campos.enderecoDe) doLugar.enderecoDe = campos.enderecoDe;
+        }
+        pontosCondicionais.set(linha.pessoa, { seStatus: ['nao_mapeado'], dados: { ...doLugar, ...ponto } });
+      }
+      const paraGravar = nasceuNestaRemessa ? { ...campos, ...ponto } : campos;
       escritasDeCliente.set(linha.pessoa, {
-        dados: anterior ? { ...anterior.dados, ...campos } : campos,
+        dados: anterior ? { ...anterior.dados, ...paraGravar } : paraGravar,
         merge: anterior ? anterior.merge : true,
       });
     }
@@ -431,9 +469,19 @@ export async function importarLinhas(
       revisaoAlertada.add(linha.pessoa);
       relatorio.alertas.push({
         clienteId: linha.pessoa,
-        nome: linha.nome,
+        nome,
         mensagem:
           'Endereço do cadastro mudou — confirme na aba Decisões se o ponto atual ainda vale.',
+      });
+    }
+    // Avisa, não bloqueia: o pedido entrou; quem corrige o nome é o ERP.
+    if (nomeEhDocumento && !nomeAlertado.has(linha.pessoa)) {
+      nomeAlertado.add(linha.pessoa);
+      relatorio.alertas.push({
+        clienteId: linha.pessoa,
+        nome,
+        mensagem:
+          'O nome desta revendedora no ERP é um documento (CPF/CNPJ) ou e-mail — não foi gravado. O pedido entrou; corrija o cadastro no ERP.',
       });
     }
 
@@ -497,10 +545,17 @@ export async function importarLinhas(
     if (c.statusMapeamento !== 'geocodificado') continue;
     clientes.set(id, { ...c, statusMapeamento: 'aproximado' });
     const anterior = escritasDeCliente.get(id);
-    escritasDeCliente.set(id, {
-      dados: { ...(anterior?.dados ?? {}), statusMapeamento: 'aproximado' },
-      merge: anterior ? anterior.merge : true,
-    });
+    if (anterior && !anterior.merge) {
+      // Nasceu nesta remessa: vai na escrita completa, ninguém o mapeou ainda.
+      anterior.dados = { ...anterior.dados, statusMapeamento: 'aproximado' };
+    } else {
+      // Já estava no banco: condicional, pela mesma razão do pin do cadastro —
+      // o motorista pode ter confirmado o ponto no meio, e `mapeado` virava
+      // `aproximado` (o app voltava a pedir o mapeamento de quem já foi mapeado).
+      const doPin = pontosCondicionais.get(id);
+      if (doPin) doPin.dados = { ...doPin.dados, statusMapeamento: 'aproximado' };
+      else pontosCondicionais.set(id, { seStatus: ['geocodificado'], dados: { statusMapeamento: 'aproximado' } });
+    }
     rebaixados += 1;
   }
   if (rebaixados > 0) {
@@ -511,13 +566,30 @@ export async function importarLinhas(
     });
   }
 
+  // O ponto de quem JÁ estava no banco (pin do cadastro, rebaixamento) vai
+  // ANTES do lote, e só se o cliente ainda está como foi lido (pulado = o
+  // motorista confirmou o ponto no meio, e esse vale mais). A ordem importa:
+  // o pedido sai `pronto_para_rota` contando com esse pin, e gravado depois,
+  // uma falha aqui deixava o pedido pronto de um cliente sem coordenada — a
+  // reimportação o via como repetido e o "Localizar" não o pegava (não estava
+  // pendente). No sentido inverso, pin gravado e lote falhando, sobra só um
+  // ponto certo (com o endereço dele) num cliente cujos pedidos não entraram;
+  // a reimportação os grava normalmente.
+  //
+  // É seguro: só cobre clientes que já existem, e o merge do lote não leva
+  // coordenada nem status para desfazer o que entrou aqui.
+  await repo.atualizarClientesSe([...pontosCondicionais].map(([id, p]) => ({ id, ...p })));
   await repo.gravarEmLote([
-    ...[...escritasDeCliente].map(([id, e]) => ({
-      colecao: 'clientes' as const,
-      id,
-      dados: e.dados,
-      merge: e.merge,
-    })),
+    ...[...escritasDeCliente]
+      // Merge vazio (o nome com documento não foi por cima, nada mais mudou)
+      // não tem o que gravar.
+      .filter(([, e]) => !e.merge || Object.keys(e.dados).length > 0)
+      .map(([id, e]) => ({
+        colecao: 'clientes' as const,
+        id,
+        dados: e.dados,
+        merge: e.merge,
+      })),
     ...escritasDePedido,
   ]);
 
@@ -533,7 +605,7 @@ export async function importarLinhas(
     if (resultado.apagado) {
       relatorio.canceladasApagadas = (relatorio.canceladasApagadas ?? 0) + 1;
     }
-    relatorio.alertas.push({ clienteId: linha.pessoa, nome: linha.nome, mensagem: resultado.mensagem });
+    relatorio.alertas.push({ clienteId: linha.pessoa, nome: nomeExibivel(linha), mensagem: resultado.mensagem });
   }
   // A marca vem DEPOIS de apagar: se a importação cair no meio, a próxima
   // planilha ainda encontra o pedido e o apaga — marcado antes, ele ficaria.
@@ -604,6 +676,16 @@ async function apagarCancelado(
       `${quem} — apagado e tirado da rota ${rota.id} de ${dia}${desfeita}. ` +
       'Se o PDF dessa rota já foi impresso, avise o motorista para NÃO entregar.',
   };
+}
+
+/**
+ * O nome que pode ser gravado e mostrado. Com CPF ou e-mail no lugar do nome
+ * (`nomeComDocumento`, a regra do cadastro), o documento não sai daqui: o
+ * cliente fica com um marcador que diz o que fazer e por qual código procurar.
+ */
+function nomeExibivel(linha: LinhaPlanilha): string {
+  if (!nomeComDocumento(linha.nome)) return linha.nome;
+  return /^\d{1,20}$/.test(linha.pessoa) ? `SEM NOME NO ERP (cód. ${linha.pessoa})` : 'SEM NOME NO ERP';
 }
 
 /**

@@ -100,6 +100,14 @@ export function validarGeoPonto(c: GeoPonto | null | undefined): GeoPonto | null
   return { lat: c.lat, lng: c.lng };
 }
 
+/**
+ * Dentro de Alagoas, com folga — a mesma caixa do mapa offline e do OSRM. Ponto
+ * fora dela não tem rota (o roteirizador só conhece o extrato de Alagoas).
+ */
+export function dentroDeAlagoas(p: GeoPonto): boolean {
+  return p.lat >= -10.9 && p.lat <= -8.5 && p.lng >= -38.6 && p.lng <= -34.9;
+}
+
 function grausParaRad(graus: number): number {
   return (graus * Math.PI) / 180;
 }

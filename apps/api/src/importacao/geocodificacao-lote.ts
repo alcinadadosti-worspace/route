@@ -2,6 +2,7 @@ import type { Cliente, EnderecoFiscal, GeoPonto, Pedido, StatusMapeamento } from
 import { chaveDeEndereco, pontosRepetidos, statusForaDeRota } from '@rota/shared';
 import type { Repositorio } from '../db/repositorio.js';
 import type { Geocodificador } from '../geocodificacao/google.js';
+import { buscarPonto } from '../geocodificacao/desfecho.js';
 
 /**
  * Localização de endereços em LOTES, separada da importação (seção 9).
@@ -17,19 +18,44 @@ import type { Geocodificador } from '../geocodificacao/google.js';
  *    Admin Estoque ver quanto vai gastar e parar no meio se quiser.
  */
 
+/**
+ * O CURSOR do painel: a fila é a lista ordenada de clientes com pedido
+ * esperando ponto, e cada chamada olha `[pular, pular + limite)`. Do lote,
+ * quem ganha ponto SAI da fila; quem fica é `semResultado` + `falhas`. Por isso
+ * o painel faz `pular += semResultado + falhas` — e a chamada seguinte começa
+ * exatamente depois deste lote, sem saltar nem repetir ninguém.
+ *
+ * Com `pular += semResultado` só (o contrato antigo), a falha passageira ficava
+ * intercalada com os "sem resultado": metade das falhas nunca era retentada, o
+ * painel contava "sem resultado" a mais e o último lote dizia `restantes: 0`
+ * com clientes ainda por olhar.
+ */
 export interface ResultadoLote {
-  /** Quantos clientes ainda esperam ponto DEPOIS deste lote. */
+  /** Clientes da fila DEPOIS deste lote, ainda não olhados neste clique.
+   * Zero = o clique acabou (as `falhas` ficam para o próximo). */
   restantes: number;
+  /** Clientes RESOLVIDOS neste lote: ganharam ponto, ou não têm resultado
+   * definitivo. Zero = nada se resolveu (a Google não está respondendo): o
+   * painel para em vez de girar. */
   processados: number;
   geocodificados: number;
   aproximados: number;
   /**
-   * Endereços que a Google não soube localizar. O painel SOMA isto em `pular`
-   * na chamada seguinte — sem isso, o lote seguinte pegaria de novo os mesmos
-   * primeiros da fila (eles continuam sem coordenada), o laço nunca terminaria
-   * e a operação pagaria em círculos pelo endereço que não existe no mapa.
+   * Clientes do lote SEM resultado DEFINITIVO: a Google não acha o endereço
+   * (ou acha fora do município, ou só o ponto que o Admin descartou), ou
+   * não há o cadastro do cliente para buscar. Ficam na fila, com a marca que
+   * evita pagar a mesma busca outra vez.
    */
   semResultado: number;
+  /**
+   * Clientes do lote que ficaram SEM RESPOSTA: a Google falhou nesta
+   * tentativa (rede, 5xx, cota) ou recusou e o lote parou antes deles. Ficam
+   * na fila SEM marca — o próximo clique tenta de novo.
+   */
+  falhas: number;
+  /** Presente quando houve falha: o motivo, para a tela, e se a Google
+   * RECUSOU (cota, chave) e o lote parou — aí não adianta seguir. */
+  falha?: { motivo: string; parouLote: boolean };
 }
 
 /** Tamanho do lote: cabe folgado numa requisição (~20 s no pior caso) e dá
@@ -50,6 +76,7 @@ export async function localizarEnderecos(
     geocodificados: 0,
     aproximados: 0,
     semResultado: 0,
+    falhas: 0,
   };
   if (!geocodificador) return vazio;
 
@@ -63,9 +90,14 @@ export async function localizarEnderecos(
   const idsDoLote = fila.slice(pular, pular + limite);
   const lote = await repo.clientesPorIds(idsDoLote);
 
-  const resultado: ResultadoLote = { ...vazio, processados: lote.length };
-  // `restantes` conta a fila INTEIRA, não o pedaço buscado — senão o painel
-  // pararia achando que acabou no primeiro lote.
+  // Pedido de cliente cujo cadastro não existe: não há o que buscar, e ele
+  // continua na fila. Conta como "sem resultado" para o cursor do painel
+  // passar por ele — sem contar, o lote seguinte recomeçava um antes e
+  // repetia o último cliente deste.
+  const semCadastro = idsDoLote.length - lote.length;
+  const resultado: ResultadoLote = { ...vazio, processados: idsDoLote.length, semResultado: semCadastro };
+  // `restantes` conta a fila INTEIRA depois deste lote, não o pedaço buscado
+  // — senão o painel pararia achando que acabou no primeiro lote.
   resultado.restantes = Math.max(0, fila.length - (pular + idsDoLote.length));
   if (lote.length === 0) return resultado;
 
@@ -77,9 +109,18 @@ export async function localizarEnderecos(
   const comPonto = new Set<string>();
   const achados: Array<{ id: string; coordenada: GeoPonto; precisa: boolean; endereco: EnderecoFiscal }> = [];
   const falhas: Array<{ id: string; chave: string }> = [];
+  /** A falha que vai para a tela: a que parou o lote, se houve; senão a primeira. */
+  let falha: ResultadoLote['falha'];
+  const parar = () => falha?.parouLote === true;
 
   for (let i = 0; i < lote.length; i += CONCORRENCIA) {
     const fatia = lote.slice(i, i + CONCORRENCIA);
+    // Cota estourada ou chave recusada: toda chamada seguinte daria o mesmo
+    // erro. Não adianta seguir batendo — o resto do lote fica para depois.
+    if (parar()) {
+      resultado.falhas += fatia.length;
+      continue;
+    }
     await Promise.all(
       fatia.map(async ({ id, ...cliente }) => {
         // Já tem ponto (GPS do cadastro trazido depois, retirada liberada):
@@ -97,19 +138,31 @@ export async function localizarEnderecos(
           resultado.semResultado += 1;
           return;
         }
-        const r = await geocodificador.geocodificar(cliente.enderecoFiscal).catch(() => null);
         // Ponto preciso, ou aproximado NO MUNICÍPIO CERTO (rural): os dois
         // servem de partida — o motorista entrega e o app aprende a trilha na
-        // primeira viagem. Fora do município é ponto errado com cara de certo.
-        if (r && (r.precisa || r.municipioConfere)) {
-          achados.push({ id, coordenada: r.coordenada, precisa: r.precisa, endereco: cliente.enderecoFiscal });
-        } else {
+        // primeira viagem. Fora do município é ponto errado com cara de certo,
+        // e o ponto que o Admin descartou também não volta (ver `desfecho.ts`).
+        const d = await buscarPonto(geocodificador, cliente.enderecoFiscal, cliente.pontoDescartado);
+        if (d.tipo === 'ponto') {
+          achados.push({ id, coordenada: d.coordenada, precisa: d.precisa, endereco: cliente.enderecoFiscal });
+        } else if (d.tipo === 'sem-resultado') {
           resultado.semResultado += 1;
           falhas.push({ id, chave });
+        } else {
+          // Falha PASSAGEIRA: nada se grava. A marca de "sem resultado" aqui
+          // foi o defeito — um timeout (ou a cota estourada) virava endereço
+          // inexistente para sempre, e nenhum clique o buscava de novo.
+          resultado.falhas += 1;
+          if (!falha || (d.pararLote && !falha.parouLote)) falha = { motivo: d.motivo, parouLote: d.pararLote };
         }
       }),
     );
   }
+  // Falha não é resolução: quando NADA se resolveu (`processados` zero) o laço
+  // do painel para em vez de girar contra a Google fora do ar. E o motivo vai
+  // junto — sem ele, a Google recusando tudo aparecia como "concluída".
+  resultado.processados -= resultado.falhas;
+  if (falha) resultado.falha = falha;
 
   // Ponto "exato" que cai em cima de outro cliente de endereço diferente é o
   // centro da cidade ou da rua (ver `pontoRepetido.ts`): vai como aproximado,

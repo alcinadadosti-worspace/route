@@ -209,15 +209,23 @@ test('pin e trilha contam pela data do PRÓPRIO registro, não pela rota', () =>
         cliente('c1', '2026-07-29T09:00:00-03:00'), // dentro
         cliente('c2', '2026-07-15T09:00:00-03:00'), // fora
         cliente('c3', null), // nunca mapeado
+        // O app grava em UTC: 21h30 de 29/07 em Alagoas é 00h30 de 30/07 em
+        // UTC, e contava no dia seguinte.
+        cliente('c4', '2026-07-30T00:30:00.000Z'), // dentro
+        cliente('c5', '2026-07-29T02:00:00.000Z'), // fora: 23h de 28/07
       ],
-      trilhas: [trilha('2026-07-29T09:05:00-03:00'), trilha('2026-07-01T09:05:00-03:00')],
+      trilhas: [
+        trilha('2026-07-29T09:05:00-03:00'),
+        trilha('2026-07-01T09:05:00-03:00'),
+        trilha('2026-07-30T00:40:00.000Z'), // dentro
+      ],
     },
   );
 
   assert.ok(r.ok);
   const m = r.relatorio.motoristas[0]!;
-  assert.equal(m.pinsConfirmados, 1);
-  assert.equal(m.trilhasGravadas, 1);
+  assert.equal(m.pinsConfirmados, 2);
+  assert.equal(m.trilhasGravadas, 2);
 });
 
 test('rota sem nenhuma entrega ainda: aparece com volume, sem ritmo inventado', () => {
@@ -649,6 +657,22 @@ test('ausências por cliente: agrega entre rotas, conta avisadas, ordena e corta
   );
   assert.equal(ranking[0]!.avisadas, 1, 'uma das ausências de ANA tinha aviso enviado');
   assert.equal(ranking[1]!.avisadas, 0);
+});
+
+test('ausência conta para a cliente da PARADA, não para o clienteId escrito pelo aparelho', () => {
+  // As rules amarram o pedido à rota, não a cliente: um registro "ausente" com
+  // a cliente trocada punha no ranking quem nunca esteve na rota.
+  const forjada = { ...entrega('r1', 'p1', 'ausente', '2026-07-29T08:00:00-03:00'), clienteId: 'outra-revendedora' };
+  const r = calcularProdutividade(
+    { desde: '2026-07-29', ate: '2026-07-29' },
+    { ...SEM_NADA, rotas: [rota('r1', '2026-07-29', [parada('p1')])], entregas: [forjada] },
+  );
+
+  assert.ok(r.ok);
+  assert.deepEqual(
+    r.relatorio.ausenciasPorCliente.map((a) => a.clienteId),
+    ['cliente-p1'],
+  );
 });
 
 test('cliente ausente sem cadastro na base usa o começo do id como nome', () => {

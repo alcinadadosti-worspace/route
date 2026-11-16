@@ -47,7 +47,8 @@ export function camposDosDados(corpo: unknown, clienteId = ''): CamposDosDados {
     } else {
       // Mesma normalização da importação: o link do WhatsApp precisa do +55.
       const fone = normalizarTelefone(texto);
-      if (!fone) return { ok: false, erro: `Telefone "${texto}" inválido — escreva com DDD, ex.: (82) 99999-1234` };
+      // Cortado: o texto inteiro voltava no erro (500 KB enviados, 500 KB de volta).
+      if (!fone) return { ok: false, erro: `Telefone "${texto.slice(0, 30)}" inválido — escreva com DDD, ex.: (82) 99999-1234` };
       campos.telefone = fone;
       campos.telefoneApagado = false;
     }
@@ -78,6 +79,10 @@ export function camposDosDados(corpo: unknown, clienteId = ''): CamposDosDados {
     if (c.codigo === null) {
       campos.documentoMascarado = 'fora da base';
       campos.codigoErp = null;
+      // Desligado da homônima, volta a ser cliente de fora da base — e volta à
+      // lista de completar. Saía dela para sempre, com o telefone que o "É ela"
+      // tinha copiado da outra pessoa e mais nada.
+      campos.completarDados = true;
     } else {
       if (typeof c.codigo !== 'string' || !/^\d{1,20}$/.test(c.codigo)) return { ok: false, erro: 'Código inválido' };
       campos.documentoMascarado = `cód. ${c.codigo}`;

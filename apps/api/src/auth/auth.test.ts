@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { criarApp } from '../app.js';
 import { RepositorioMemoria } from '../db/repositorio.js';
-import type { Autenticador } from './autenticador.js';
+import { comMemoria, type Autenticador } from './autenticador.js';
 import { importarRomaneiosLidos } from '../importacao/servico-romaneio.js';
 import { relatorioVazio } from '../importacao/servico-planilha.js';
 
@@ -410,4 +410,28 @@ test('/api/acompanhamento é de ESCRITÓRIO', async () => {
   });
   assert.equal(r.statusCode, 403);
   await app.close();
+});
+
+test('memória do autenticador: confere de novo depois da validade, e não guarda recusa', async () => {
+  let agora = 0;
+  let chamadas = 0;
+  let desativado = false;
+  const verificar = comMemoria(
+    async (token) => {
+      chamadas += 1;
+      return token === 'bom' && !desativado ? { uid: 'u1', papel: 'admin' } : null;
+    },
+    60_000,
+    () => agora,
+  );
+  assert.deepEqual(await verificar('bom'), { uid: 'u1', papel: 'admin' });
+  assert.deepEqual(await verificar('bom'), { uid: 'u1', papel: 'admin' });
+  assert.equal(chamadas, 1, 'dentro da validade não vai ao Auth de novo');
+  // Desativado no Auth: passada a validade, a conferência nova recusa.
+  desativado = true;
+  agora = 60_001;
+  assert.equal(await verificar('bom'), null);
+  assert.equal(await verificar('ruim'), null);
+  assert.equal(await verificar('ruim'), null);
+  assert.equal(chamadas, 4, 'recusa não fica guardada');
 });

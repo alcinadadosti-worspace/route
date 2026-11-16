@@ -80,6 +80,8 @@ test('dados: "é ela" não vale para cliente do ERP; null desliga; telefone apag
   assert.ok(desligar.ok);
   assert.equal(desligar.campos.codigoErp, null);
   assert.equal(desligar.campos.documentoMascarado, 'fora da base');
+  // Desligada, volta à lista de completar: saía dela para sempre.
+  assert.equal(desligar.campos.completarDados, true);
   const apagar = camposDosDados({ telefone: '' }, ID);
   assert.ok(apagar.ok);
   assert.equal(apagar.campos.telefoneApagado, true);

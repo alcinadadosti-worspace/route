@@ -1,4 +1,4 @@
-import { getFirestore, type BulkWriter, type Firestore } from 'firebase-admin/firestore';
+import { getFirestore, type BulkWriter, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type {
   CentroDistribuicao,
   Cliente,
@@ -63,8 +63,33 @@ async function gravarTudoOuFalhar(
   }
 }
 
+/** Transação recusada por ter perdido a disputa (ver `transacao`). */
+function transacaoInvalidada(erro: unknown): boolean {
+  const e = erro as { code?: unknown; message?: unknown } | null;
+  return e?.code === 3 && /transaction (is invalid or closed|has expired)|no longer valid/i.test(String(e.message ?? ''));
+}
+
 class RepositorioFirestore implements Repositorio {
   constructor(private db: Firestore) {}
+
+  /**
+   * `runTransaction` que também repete a transação recusada por ter perdido a
+   * disputa para outra (baixa × desfazer na mesma rota): a leitura seguinte
+   * dela pode voltar INVALID_ARGUMENT ("transaction is invalid or closed"), e o
+   * SDK só repete sozinho o ABORTED — o operador recebia 500 numa corrida que
+   * bastava repetir. Medido no emulador: 1 a 2 em cada 20 corridas desfazer ×
+   * baixa; 0 em 40 com isto. Repetir é seguro porque a função da transação não
+   * tem efeito fora do retorno.
+   */
+  private async transacao<T>(fn: (t: Transaction) => Promise<T>): Promise<T> {
+    for (let tentativa = 1; ; tentativa++) {
+      try {
+        return await this.db.runTransaction(fn);
+      } catch (erro) {
+        if (tentativa >= 3 || !transacaoInvalidada(erro)) throw erro;
+      }
+    }
+  }
 
   private get clientes() {
     return this.db.collection('clientes');
@@ -94,6 +119,16 @@ class RepositorioFirestore implements Repositorio {
 
   async apagarPedido(chaveAcesso: string): Promise<void> {
     await this.pedidos.doc(chaveAcesso).delete();
+  }
+
+  async apagarPedidoSe(chaveAcesso: string, condicao: (pedido: Pedido) => boolean): Promise<boolean> {
+    const ref = this.pedidos.doc(chaveAcesso);
+    return this.transacao(async (t) => {
+      const doc = await t.get(ref);
+      if (doc.exists && !condicao(doc.data() as Pedido)) return false;
+      if (doc.exists) t.delete(ref);
+      return true;
+    });
   }
 
   async listarClientes(): Promise<Array<{ id: string } & Cliente>> {
@@ -157,6 +192,18 @@ class RepositorioFirestore implements Repositorio {
     return r.docs.map((d) => ({ ...(d.data() as Pedido), id: d.id }));
   }
 
+  async clientesComEnderecoEmRevisao(): Promise<Array<{ id: string } & Cliente>> {
+    // `!= null` deixa de fora o campo ausente e o null: índice automático.
+    const r = await this.clientes.where('enderecoEmRevisao', '!=', null).get();
+    return r.docs.map((d) => ({ ...(d.data() as Cliente), id: d.id }));
+  }
+
+  async pedidosDoCliente(clienteId: string): Promise<Array<{ id: string } & Pedido>> {
+    // Igualdade num campo: atendida pelo índice automático de campo único.
+    const r = await this.pedidos.where('clienteId', '==', clienteId).get();
+    return r.docs.map((d) => ({ ...(d.data() as Pedido), id: d.id }));
+  }
+
   async clientesNasLatitudes(lats: number[]): Promise<Array<{ id: string } & Cliente>> {
     const unicas = [...new Set(lats)];
     const saida: Array<{ id: string } & Cliente> = [];
@@ -174,7 +221,7 @@ class RepositorioFirestore implements Repositorio {
     const pulados: string[] = [];
     for (let i = 0; i < alteracoes.length; i += 200) {
       const fatia = alteracoes.slice(i, i + 200);
-      const desta = await this.db.runTransaction(async (t) => {
+      const desta = await this.transacao(async (t) => {
         const docs = await t.getAll(...fatia.map((a) => this.clientes.doc(a.id)));
         const fora: string[] = [];
         docs.forEach((doc, j) => {
@@ -206,7 +253,7 @@ class RepositorioFirestore implements Repositorio {
     // transação só seguraria tudo — e repetiria tudo — a cada disputa.
     for (let i = 0; i < alteracoes.length; i += 200) {
       const fatia = alteracoes.slice(i, i + 200);
-      const desta = await this.db.runTransaction(async (t) => {
+      const desta = await this.transacao(async (t) => {
         const docs = await t.getAll(...fatia.map((a) => this.pedidos.doc(a.id)));
         const pulados: string[] = [];
         docs.forEach((doc, j) => {
@@ -383,7 +430,7 @@ class RepositorioFirestore implements Repositorio {
     statusLido: Record<string, StatusPedido>,
   ): Promise<ConflitoPublicacao | null> {
     const ids = Object.keys(statusLido);
-    return this.db.runTransaction(async (t) => {
+    return this.transacao(async (t) => {
       const docs = ids.length > 0 ? await t.getAll(...ids.map((id) => this.pedidos.doc(id))) : [];
       for (const doc of docs) {
         const atual = doc.exists ? (doc.data() as Pedido) : null;
@@ -408,7 +455,7 @@ class RepositorioFirestore implements Repositorio {
     fn: (rota: Rota, ler: LeituraTransacao) => Promise<EscritaTransacao<T>>,
   ): Promise<{ resultado: T } | null> {
     const ref = this.db.collection('rotas').doc(rotaId);
-    return this.db.runTransaction(async (t) => {
+    return this.transacao(async (t) => {
       const doc = await t.get(ref);
       if (!doc.exists) return null;
       // Toda leitura acontece dentro de `fn`, antes de qualquer escrita — a

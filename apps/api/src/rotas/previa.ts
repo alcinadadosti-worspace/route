@@ -107,7 +107,7 @@ export async function coletarParadas(
       return {
         ok: false,
         status: 409,
-        erro: `Pedido ${pedido.numeroNota} ${onde} — atualize a tela e monte de novo`,
+        erro: `Nota ${pedido.numeroNota} ${onde} — atualize a tela e monte de novo`,
       };
     }
 
@@ -123,7 +123,7 @@ export async function coletarParadas(
       return {
         ok: false,
         status: 422,
-        erro: `Pedido ${pedido.numeroNota} aguarda ${pergunta} (aba Decisões)`,
+        erro: `Nota ${pedido.numeroNota} aguarda ${pergunta} (aba Decisões)`,
       };
     }
 
@@ -135,13 +135,24 @@ export async function coletarParadas(
       return {
         ok: false,
         status: 422,
-        erro: `Pedido ${pedido.numeroNota} está fora da montagem (${oQue}) — libere em Rotas > Fora da montagem`,
+        erro: `Nota ${pedido.numeroNota} está fora da montagem (${oQue}) — libere em Rotas > Fora da montagem`,
       };
     }
 
     // Override: quando o Admin Estoque escolheu o endereço de entrega, a rota usa a
     // coordenada/endereço do pedido; senão, os do cliente.
     const usaEntrega = pedido.usarEnderecoEntrega === true;
+    // Cadastro com mudança de endereço em aberto (8.3): a parada imprimiria o
+    // endereço NOVO e navegaria para o ponto do ANTIGO. A importação já segura
+    // esses pedidos (segurarProntosEmRevisao); esta é a última trava, para o
+    // que ficou pronto por outro caminho.
+    if (!(usaEntrega && pedido.coordenadaEntrega) && cliente.enderecoEmRevisao) {
+      return {
+        ok: false,
+        status: 422,
+        erro: `Nota ${pedido.numeroNota}: o endereço de ${cliente.nome} mudou e o ponto ainda não foi confirmado (aba Decisões)`,
+      };
+    }
     const coordenada = usaEntrega ? pedido.coordenadaEntrega ?? null : cliente.coordenada;
     const e = usaEntrega && pedido.enderecoEntrega ? pedido.enderecoEntrega : cliente.enderecoFiscal;
     if (!coordenada) {

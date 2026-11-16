@@ -56,6 +56,24 @@ export function paradasPorResolver(rota: Rota): number {
   return rota.paradas.filter((p) => p.status !== 'entregue' && p.status !== 'insucesso').length;
 }
 
+/**
+ * Rota FECHADA não recebe confirmação. Confirmar nela não "acrescenta uma
+ * entrega": `aplicarResultadoParada` devolve `em_execucao`, e a rota que o
+ * motorista fechou reabria sozinha, apagava o horário do fechamento e mudava o
+ * relatório do dia. A lista já escondia o botão; o mapa e a navegação não — o
+ * balão do mapa oferecia "Navegar até aqui" em rota fechada. Reabrir é decisão
+ * dele, pelo botão "Reabrir rota".
+ */
+export function rotaAceitaConfirmacao(rota: Pick<Rota, 'status'>): boolean {
+  return rota.status !== 'concluida';
+}
+
+/** O que dizer quando a confirmação é recusada por a rota estar fechada: o que fazer, não só "não". */
+export const AVISO_ROTA_FECHADA =
+  'Esta rota está FECHADA — confirmar agora a reabriria sem você decidir.\n\n' +
+  'Para registrar esta parada: feche a navegação, vá à aba "Fechadas" e toque em ' +
+  '"↺ Reabrir rota". Depois confirme de novo.';
+
 /** Exceções (sem ponto) ainda sem baixa — o app não as confirma; o escritório sim. */
 export function excecoesPorResolver(rota: Rota): number {
   return (rota.excecoes ?? []).filter((e) => e.status !== 'entregue' && e.status !== 'insucesso').length;

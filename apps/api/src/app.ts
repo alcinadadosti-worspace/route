@@ -8,6 +8,7 @@ import {
   decidirMudancaEndereco,
   refazerPontoDoCliente,
   mesclarRelatorios,
+  segurarProntosEmRevisao,
   type ArquivoXml,
 } from './importacao/servico.js';
 import { importarPlanilha } from './importacao/servico-planilha.js';
@@ -22,7 +23,7 @@ import {
 import { localizarEnderecos } from './importacao/geocodificacao-lote.js';
 import { removerPedido, removerRota } from './rotas/remover.js';
 import { alterarLiberacao } from './rotas/liberacao.js';
-import { reconciliarComEntregas } from './rotas/reconciliar.js';
+import { reconciliarComEntregas, sinalDeConfirmacaoPerdida } from './rotas/reconciliar.js';
 import { darBaixa } from './rotas/baixa.js';
 import { agruparPorRegiao, type BaixaPedida } from '@rota/shared';
 import { FORMATO_PEDIDO_ID, FORMATO_ROTA_ID } from './rotas/comum.js';
@@ -70,6 +71,19 @@ const ID_DE_CLIENTE = /^([0-9a-f]{64}|\d{1,20})$/;
 /** Rotas públicas (sem token). O resto é deny-by-default. */
 const ROTAS_PUBLICAS = new Set(['/health']);
 
+/** As recusas do Fastify e do multipart que o painel pode provocar, em pt-BR. */
+const MENSAGENS_DO_FASTIFY: Record<string, string> = {
+  FST_ERR_CTP_INVALID_JSON_BODY: 'O corpo da requisição não é um JSON válido',
+  FST_ERR_CTP_EMPTY_JSON_BODY: 'A requisição veio sem corpo',
+  FST_ERR_CTP_BODY_TOO_LARGE: 'A requisição é grande demais',
+  FST_ERR_CTP_INVALID_MEDIA_TYPE: 'Tipo de conteúdo não aceito',
+  FST_ERR_CTP_INVALID_CONTENT_LENGTH: 'Tamanho da requisição não confere',
+  FST_INVALID_MULTIPART_CONTENT_TYPE: 'Envie os arquivos como upload (multipart)',
+  FST_NO_FORM_DATA: 'Nenhum arquivo no envio',
+  FST_PROTO_VIOLATION: 'Requisição recusada',
+  FST_ERR_INVALID_URL: 'Endereço inválido',
+};
+
 function extrairBearer(cabecalho: string | undefined): string | null {
   if (!cabecalho) return null;
   const [tipo, valor] = cabecalho.split(' ');
@@ -83,6 +97,10 @@ export async function criarApp({
   autenticador = null,
 }: OpcoesApp): Promise<FastifyInstance> {
   const app = Fastify({ logger: true });
+  /** Rota aberta → assinatura em que a última reconciliação não achou nada
+   * (ver `sinalDeConfirmacaoPerdida`). Na memória do processo: reiniciar a API
+   * custa uma conferência por rota, não mais. */
+  const conferidaSemFalta = new Map<string, string>();
 
   // CORS: com `ORIGENS_PERMITIDAS` (lista separada por vírgula) só os PWAs
   // conhecidos passam — mesmo endurecimento já aplicado ao bucket do Storage.
@@ -191,7 +209,7 @@ export async function criarApp({
               ? '. O cadastro COMPLETO de revendedoras e as planilhas de pedidos do ano são grandes demais para o painel — são carregados direto no banco, uma vez; para atualizar pelo painel, exporte só as revendedoras ativas ou um período menor'
               : '; os arquivos depois dele não foram lidos')
           : e instanceof Error
-            ? e.message
+            ? MENSAGENS_DO_FASTIFY[(e as { code?: string }).code ?? ''] ?? e.message
             : 'falha na leitura do upload';
       }
     }
@@ -216,6 +234,35 @@ export async function criarApp({
       return reply
         .code(400)
         .send({ erro: erroDeStream ?? 'Nenhum arquivo enviado' });
+    }
+    // Depois de TODAS as origens: a nota que abre a revisão de endereço pode
+    // chegar depois das outras do mesmo cliente, na mesma remessa ou não.
+    // Um alerta de "a localizar" só, com o tamanho REAL da fila (o mesmo número
+    // do botão): cada planilha e romaneio punha o seu, com a contagem só da
+    // sua parte, e as notas XML sem ponto não entravam em nenhum.
+    const ALERTA_LOCALIZAR = 'Endereços a localizar';
+    const tinhaAlertaDeLocalizar = relatorio.alertas.some((a) => a.nome === ALERTA_LOCALIZAR);
+    relatorio.alertas = relatorio.alertas.filter((a) => a.nome !== ALERTA_LOCALIZAR);
+    const naFila =
+      geocodificador && (tinhaAlertaDeLocalizar || relatorio.pendentesDeMapeamento > 0)
+        ? (await repo.clientesComEntregaPendente()).size
+        : 0;
+    if (naFila > 0) {
+      relatorio.alertas.push({
+        clienteId: '',
+        nome: ALERTA_LOCALIZAR,
+        mensagem: `${naFila} cliente(s) com entrega ainda sem ponto no mapa. Use o botão "Localizar endereços", acima do relatório — a busca é paga e roda em lotes, por isso não vai junto com a importação.`,
+      });
+    }
+    const segurados = await segurarProntosEmRevisao(repo);
+    if (segurados > 0) {
+      relatorio.pendentesDeDecisao += segurados;
+      relatorio.alertas.push({
+        clienteId: 'endereco-em-revisao',
+        // O painel mostra "<nome>: <mensagem>".
+        nome: 'Endereço mudou',
+        mensagem: `${segurados} pedido(s) que já estavam prontos foram para a aba Decisões: o endereço do cliente mudou, e a rota sairia com o endereço novo e o ponto do antigo.`,
+      });
     }
     if (erroDeStream) {
       relatorio.rejeitados.push({
@@ -467,21 +514,28 @@ export async function criarApp({
    */
   app.get('/api/acompanhamento', { config: { papeis: ESCRITORIO } }, async () => {
     let abertas = await repo.rotasAbertas();
-    // Confirmação do app recusada em bloco (ver rotas/reconciliar.ts): mais
-    // registros de entrega do que paradas resolvidas é o sinal. A contagem é
-    // agregação (barata); só a rota com sinal é relida e corrigida.
+    // Confirmação do app recusada em bloco (ver rotas/reconciliar.ts). A
+    // contagem é agregação (barata); só a rota com sinal é relida e corrigida,
+    // e não de novo enquanto o estado for o da última conferência vazia.
     const comFalta = (
       await Promise.all(
         abertas.map(async (r) => {
-          const resolvidas = r.paradas.filter((p) => p.status === 'entregue' || p.status === 'insucesso').length;
-          return (await repo.contarEntregasDaRota(r.id)) > resolvidas ? r.id : null;
+          const assinatura = await sinalDeConfirmacaoPerdida(r.paradas, () => repo.contarEntregasDaRota(r.id));
+          return assinatura && conferidaSemFalta.get(r.id) !== assinatura ? { id: r.id, assinatura } : null;
         }),
       )
-    ).filter((id): id is string => id !== null);
+    ).filter((x): x is { id: string; assinatura: string } => x !== null);
     if (comFalta.length > 0) {
-      for (const id of comFalta) await reconciliarComEntregas(repo, id);
-      abertas = await repo.rotasAbertas();
+      let aplicou = false;
+      for (const { id, assinatura } of comFalta) {
+        const r = await reconciliarComEntregas(repo, id);
+        if (r.ok && r.aplicadas === 0) conferidaSemFalta.set(id, assinatura);
+        else aplicou = true;
+      }
+      if (aplicou) abertas = await repo.rotasAbertas();
     }
+    // Só as rotas abertas: a lista não cresce com o histórico.
+    for (const id of conferidaSemFalta.keys()) if (!abertas.some((r) => r.id === id)) conferidaSemFalta.delete(id);
     const emExecucao = abertas.filter((r) => r.status === 'em_execucao').map((r) => r.id);
     return {
       rotas: abertas.map((r) => ({
@@ -707,14 +761,17 @@ export async function criarApp({
    * o log; quem chamou recebe só que deu errado. 4xx (validação do próprio
    * Fastify, corpo malformado) seguem com a mensagem, que é útil e não vaza.
    */
-  app.setErrorHandler((erro: { statusCode?: number; message?: string }, req, reply) => {
+  app.setErrorHandler((erro: { statusCode?: number; message?: string; code?: string }, req, reply) => {
     const codigo = erro.statusCode;
     const status = codigo && codigo >= 400 && codigo < 500 ? codigo : 500;
     if (status >= 500) {
       req.log.error(erro);
       return reply.code(500).send({ erro: 'Erro interno no servidor — tente de novo. Se repetir, avise o suporte.' });
     }
-    return reply.code(status).send({ erro: erro.message ?? 'Requisição inválida' });
+    // As recusas do próprio Fastify chegavam em inglês ("Body is not valid
+    // JSON…") na tela do operador.
+    const traduzida = erro.code ? MENSAGENS_DO_FASTIFY[erro.code] : undefined;
+    return reply.code(status).send({ erro: traduzida ?? erro.message ?? 'Requisição inválida' });
   });
 
   return app;

@@ -38,7 +38,8 @@ export async function publicarRota(
   repo: Repositorio,
   osrm: ClienteOsrm,
 ): Promise<ResultadoPublicacao> {
-  if (!Array.isArray(entrada.pedidoIds) || entrada.pedidoIds.length === 0) {
+  // Corpo ausente ou `null`: era TypeError e 500, como a prévia antes da guarda dela.
+  if (!entrada || typeof entrada !== 'object' || !Array.isArray(entrada.pedidoIds) || entrada.pedidoIds.length === 0) {
     return { ok: false, status: 400, erro: 'Selecione ao menos um pedido' };
   }
   const excecaoIds = entrada.excecaoIds ?? [];
@@ -104,12 +105,15 @@ export async function publicarRota(
   // cortando a requisição e o operador sem saber se a rota foi gravada.
   const lidos = await Promise.all(candidatas.map((c) => repo.obterPedido(c.pedidoId)));
   for (const [i, c] of candidatas.entries()) {
-    const pedido = lidos[i]!;
+    const pedido = lidos[i];
+    // Apagado entre a coleta e esta releitura (outra tela, cancelamento da
+    // planilha): era um TypeError e o operador via o 500 genérico.
+    if (!pedido) return { ok: false, status: 409, erro: `O pedido de ${c.nome} acabou de ser apagado — nada foi gravado` };
     if (pedido.status === 'em_rota') {
-      return { ok: false, status: 409, erro: `Pedido ${pedido.numeroNota} já está em outra rota` };
+      return { ok: false, status: 409, erro: `Nota ${pedido.numeroNota} já está em outra rota` };
     }
     if (pedido.status === 'entregue') {
-      return { ok: false, status: 409, erro: `Pedido ${pedido.numeroNota} já foi entregue` };
+      return { ok: false, status: 409, erro: `Nota ${pedido.numeroNota} já foi entregue` };
     }
     statusLido[c.pedidoId] = pedido.status;
     notaDe[c.pedidoId] = pedido.numeroNota;
@@ -135,7 +139,7 @@ export async function publicarRota(
           : pedido.status === 'em_rota'
             ? `já está na rota ${pedido.rotaId ?? '(publicada)'}`
             : `está como ${pedido.status}`;
-      return { ok: false, status: 409, erro: `Pedido ${pedido.numeroNota} ${motivo} — atualize a tela e monte de novo` };
+      return { ok: false, status: 409, erro: `Nota ${pedido.numeroNota} ${motivo} — atualize a tela e monte de novo` };
     }
     if (!cliente) {
       return { ok: false, status: 404, erro: `Cliente do pedido ${id} não encontrado` };
@@ -186,13 +190,13 @@ export async function publicarRota(
   }
 
   let etaAcumuladoSeg = 0;
-  let kmAcumulado = 0;
+  let metrosAcumulados = 0;
   const paradas: ParadaRota[] = candidatas.map((c, i) => {
     // Resposta do roteirizador sem os trechos não pode virar 500 com a rota
     // pela metade: sem perna, a parada sai com zero e o total vale.
-    const perna = (tracado.pernas ?? [])[i] ?? { distanciaKm: 0, duracaoSeg: 0 };
+    const perna = (tracado.pernas ?? [])[i] ?? { distanciaKm: 0, distanciaM: 0, duracaoSeg: 0 };
     etaAcumuladoSeg += perna.duracaoSeg;
-    kmAcumulado += perna.distanciaKm;
+    metrosAcumulados += perna.distanciaM;
     return {
       pedidoId: c.pedidoId,
       numero: i + 1,
@@ -212,7 +216,7 @@ export async function publicarRota(
       // ultrapassa a duração total da rota (que também é arredondada do total cru).
       etaMin: Math.round(etaAcumuladoSeg / 60),
       distanciaKm: perna.distanciaKm,
-      kmDoCd: Math.round(kmAcumulado * 10) / 10,
+      kmDoCd: Math.round(metrosAcumulados / 100) / 10,
       status: 'em_rota',
       precisaMapear: c.precisaMapear,
     };
@@ -253,7 +257,7 @@ export async function publicarRota(
     return {
       ok: false,
       status: 409,
-      erro: `Pedido ${notaDe[conflito.pedidoId] ?? conflito.pedidoId} ${onde} enquanto esta rota era publicada — nada foi gravado. Atualize a tela e monte de novo.`,
+      erro: `${notaDe[conflito.pedidoId] !== undefined ? `Nota ${notaDe[conflito.pedidoId]}` : `Pedido ${conflito.pedidoId}`} ${onde} enquanto esta rota era publicada — nada foi gravado. Atualize a tela e monte de novo.`,
     };
   }
 

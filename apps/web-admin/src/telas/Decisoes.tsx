@@ -10,6 +10,7 @@ import {
   listarPedidos,
 } from '../api';
 import { MapaDecisao } from '../MapaDecisao';
+import { criarOrdemDasLeituras } from '../ordemDasLeituras';
 import { LimiteDeErro } from '../LimiteDeErro';
 
 /**
@@ -34,16 +35,27 @@ export function Decisoes() {
   // carregamento, e quem abria a aba com a API acordando ia embora achando
   // que não havia nada.
   const [carregando, setCarregando] = useState(true);
+  /** Qual leitura entra na tela: decidindo nota a nota, cada decisão relê
+   * tudo, e a leitura da anterior chegando por último punha de volta o cartão
+   * que acabara de ser respondido — responder de novo dava 409. Vale a mais
+   * nova que deu certo (ver `criarOrdemDasLeituras`). */
+  const [leituras] = useState(criarOrdemDasLeituras);
 
   function carregar() {
+    const vez = leituras.sair();
     Promise.all([listarPedidos(), listarClientes()])
       .then(([ps, cs]) => {
+        if (!leituras.aplicar(vez)) return;
         setPedidos(ps);
         setClientes(Object.fromEntries(cs.map((c) => [c.id, c])));
         setErro(null);
+        setCarregando(false);
       })
-      .catch((e) => setErro(e instanceof Error ? e.message : 'Falha ao carregar'))
-      .finally(() => setCarregando(false));
+      .catch((e) => {
+        if (!leituras.erroVale(vez)) return;
+        setErro(e instanceof Error ? e.message : 'Falha ao carregar');
+        setCarregando(false);
+      });
   }
   useEffect(carregar, []);
 

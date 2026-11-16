@@ -1,11 +1,13 @@
 import {
   aguardandoEscolhaDeModo,
+  chaveDeEndereco,
   ehEnderecoRural,
   enderecosDivergem,
   statusForaDeRota,
   sugerirModoEntrega,
   temCarga,
   validarGeoPonto,
+  dentroDeAlagoas,
   type Cliente,
   type EnderecoFiscal,
   type GeoPonto,
@@ -16,6 +18,8 @@ import {
 import { parseNfe, type NotaImportada } from '../nfe/parser.js';
 import type { Repositorio } from '../db/repositorio.js';
 import type { Geocodificador } from '../geocodificacao/google.js';
+import { buscarPonto } from '../geocodificacao/desfecho.js';
+import { enderecoEhMaisNovo } from './endereco-mais-novo.js';
 
 /**
  * Fluxo 1 — Importação do dia (seção 3): valida cada XML, deduplica pela chave
@@ -203,11 +207,20 @@ async function processarArquivo(
   // Dedupe estrutural: chave de acesso é o ID do pedido (seção 7.2). O Set cobre
   // o mesmo arquivo repetido DENTRO da remessa, que ainda não está gravado e
   // portanto é invisível para o `obterPedido`.
-  if (chavesVistas.has(nota.chaveAcesso) || (await repo.obterPedido(nota.chaveAcesso))) {
+  //
+  // A chave é RESERVADA antes do `await`: marcada só depois da ida ao banco,
+  // as 8 notas do lote passavam todas pela conferência antes de qualquer uma
+  // marcar — no Firestore (~100 ms por ida) duas cópias entravam juntas. O
+  // fake em memória responde na mesma volta do laço e escondia isso dos testes.
+  if (chavesVistas.has(nota.chaveAcesso)) {
     relatorio.duplicados += 1;
     return { alertas };
   }
   chavesVistas.add(nota.chaveAcesso);
+  if (await repo.obterPedido(nota.chaveAcesso)) {
+    relatorio.duplicados += 1;
+    return { alertas };
+  }
 
   // O MESMO pedido já entrou pela planilha (id = CodigoPedido = `numeroPedido`
   // do XML; 297 de 297 pares batem) ou foi cancelado no ERP. Soltar o XML e a
@@ -220,11 +233,18 @@ async function processarArquivo(
       relatorio.canceladas = (relatorio.canceladas ?? 0) + 1;
       return { alertas };
     }
-    if (numerosVistos.has(numero) || (await repo.obterPedido(numero))) {
+    // Reservado antes do `await`, pela mesma razão da chave: duas notas do
+    // MESMO pedido no mesmo lote viravam dois pedidos — duas paradas para uma
+    // entrega, e o cancelamento pela planilha apagava só uma delas.
+    if (numerosVistos.has(numero)) {
       relatorio.duplicados += 1;
       return { alertas };
     }
     numerosVistos.add(numero);
+    if (await repo.obterPedido(numero)) {
+      relatorio.duplicados += 1;
+      return { alertas };
+    }
   }
 
   // Tudo que toca o CLIENTE vai na fila dele: cadastro e classificação são
@@ -364,34 +384,38 @@ export async function classificarDestino(
   if (cliente.coordenada) return 'pronto_para_rota';
   if (!geocodificador) return 'pendente_de_mapeamento';
 
-  const resultado = await geocodificador.geocodificar(cliente.enderecoFiscal).catch(() => null);
-  if (!resultado) return 'pendente_de_mapeamento';
+  // A mesma marca da localização em lotes: este endereço já foi buscado e a
+  // Google DEFINITIVAMENTE não achou. Sem ela, cada nota da mesma revendedora
+  // rural pagava de novo pela mesma busca (cinco notas, cinco buscas).
+  const chave = chaveDeEndereco(cliente.enderecoFiscal);
+  if (cliente.buscaSemResultado?.chave === chave) return 'pendente_de_mapeamento';
 
-  if (resultado.precisa) {
-    // Update por CAMPO, não `set` do documento inteiro: entre a leitura do
-    // cliente e esta escrita houve uma ida à Google, e um motorista em campo
-    // pode ter gravado pin, foto ou observações nesse intervalo — reescrever o
-    // doc com a cópia lida antes apagaria esse trabalho em silêncio.
-    await repo.atualizarCliente(clienteId, {
-      coordenada: resultado.coordenada,
-      statusMapeamento: 'geocodificado',
-    });
-    if (relatorio) relatorio.geocodificados += 1;
-    return 'pronto_para_rota';
+  const desfecho = await buscarPonto(geocodificador, cliente.enderecoFiscal, cliente.pontoDescartado);
+  // Erro passageiro: a nota entra pendente e NADA se grava — a próxima nota,
+  // ou o "Localizar endereços", tenta de novo.
+  if (desfecho.tipo === 'falha') return 'pendente_de_mapeamento';
+  if (desfecho.tipo === 'sem-resultado') {
+    await repo.atualizarCliente(clienteId, { buscaSemResultado: { chave, em: new Date().toISOString() } });
+    return 'pendente_de_mapeamento';
   }
 
-  if (resultado.municipioConfere) {
-    // Ponto aproximado no município certo: despachável com ponto grosseiro, mas
-    // marcado como `aproximado` — o motorista mapeia em campo na 1ª entrega.
-    await repo.atualizarCliente(clienteId, {
-      coordenada: resultado.coordenada,
-      statusMapeamento: 'aproximado',
-    });
-    if (relatorio) relatorio.aproximados += 1;
-    return 'pronto_para_rota';
+  // Update por CAMPO, não `set` do documento inteiro: entre a leitura do
+  // cliente e esta escrita houve uma ida à Google, e um motorista em campo
+  // pode ter gravado pin, foto ou observações nesse intervalo — reescrever o
+  // doc com a cópia lida antes apagaria esse trabalho em silêncio.
+  //
+  // Aproximado no município certo: despachável com ponto grosseiro, mas
+  // marcado como `aproximado` — o motorista mapeia em campo na 1ª entrega.
+  await repo.atualizarCliente(clienteId, {
+    coordenada: desfecho.coordenada,
+    statusMapeamento: desfecho.precisa ? 'geocodificado' : 'aproximado',
+    buscaSemResultado: null,
+  });
+  if (relatorio) {
+    if (desfecho.precisa) relatorio.geocodificados += 1;
+    else relatorio.aproximados += 1;
   }
-
-  return 'pendente_de_mapeamento'; // fora do município → ponto errado, descarta
+  return 'pronto_para_rota';
 }
 
 /**
@@ -444,10 +468,18 @@ export async function upsertCliente(nota: NotaImportada, repo: Repositorio): Pro
       fotoReferenciaPath: null,
       observacoes: '',
       enderecoEmRevisao: null,
+      enderecoDe: nota.emitidoEm || null,
     };
     await repo.salvarCliente(clienteId, novo);
     return { cliente: novo, revisaoNova: false };
   }
+
+  // Só a nota MAIS NOVA mexe no endereço (a mesma regra da planilha). Sem
+  // isto, a nota de março importada depois da de abril devolvia o cadastro
+  // para a rua antiga, com a revisão aberta "de RUA VELHA" — antes e depois
+  // iguais na aba Decisões, o Admin mantinha o ponto e o pedido de abril saía
+  // para a porta errada.
+  const maisNova = enderecoEhMaisNovo(nota.emitidoEm, existente.enderecoDe);
 
   // `enderecosDivergem` compara os campos que mudam o LUGAR (logradouro, número,
   // bairro, município, UF, CEP) já normalizados — diferença só de formatação ou
@@ -455,6 +487,7 @@ export async function upsertCliente(nota: NotaImportada, repo: Repositorio): Pro
   // Sem coordenada não há ponto velho para questionar: a classificação vai
   // geocodificar o endereço novo normalmente, que é o comportamento certo.
   const mudouDeLugar =
+    maisNova &&
     existente.coordenada !== null &&
     enderecosDivergem(existente.enderecoFiscal, nota.destinatario.enderecoFiscal);
 
@@ -467,13 +500,21 @@ export async function upsertCliente(nota: NotaImportada, repo: Repositorio): Pro
   // Só os campos que a nota traz — `set` do doc inteiro reescreveria pin, foto e
   // observações com a cópia lida acima, apagando o que o campo tivesse gravado
   // no intervalo (a importação roda com motoristas na rua).
-  const campos = {
+  const campos: Partial<Cliente> = {
     nome: nota.destinatario.nome,
-    telefone: nota.destinatario.telefone ?? existente.telefone,
     email: nota.destinatario.email ?? existente.email,
-    enderecoFiscal: nota.destinatario.enderecoFiscal,
     enderecoEmRevisao,
   };
+  if (maisNova) {
+    campos.enderecoFiscal = nota.destinatario.enderecoFiscal;
+    if (nota.emitidoEm) campos.enderecoDe = nota.emitidoEm;
+  }
+  // Telefone: só PREENCHE quem não tem, e nunca o que o Admin APAGOU — a mesma
+  // regra da planilha. Por cima, cada nota devolvia o número errado que ele
+  // tinha tirado (ou trocava de volta o que ele corrigiu), e o aviso e o recibo
+  // iam para a pessoa errada.
+  const telefone = nota.destinatario.telefone;
+  if (telefone && !existente.telefone && !existente.telefoneApagado) campos.telefone = telefone;
   const atualizado: Cliente = { ...existente, ...campos };
   await repo.atualizarCliente(clienteId, campos);
   return enderecoEmRevisao
@@ -507,26 +548,31 @@ export async function decidirEnderecoEntrega(
   }
 
   if (escolha === 'fiscal') {
+    const cliente = await repo.obterCliente(pedido.clienteId);
     // Quando o cadastro TAMBÉM mudou de endereço (seção 8.3), escolher o fiscal
     // ainda deixa em aberto a pergunta do ponto antigo — o pedido continua em
     // decisão, agora só com ela. `usarEnderecoEntrega: false` registra que a
     // pergunta da entrega já foi respondida e tira este cartão da fila.
-    if (pedido.enderecoAnterior) {
-      await repo.salvarPedido(pedidoId, { ...pedido, usarEnderecoEntrega: false });
-      return { ok: true, status: 'pendente_de_decisao' };
+    //
+    // "Em aberto" é a marca no CLIENTE, não o `enderecoAnterior` do pedido, que
+    // fica no doc depois de respondida (como em decidirModoEntrega). Só pelo
+    // pedido, a pergunta já respondida por outra nota do mesmo cliente voltava
+    // à aba Decisões — e um "remapear" ali apagava pin, trilha, foto e
+    // observações que o Admin tinha mantido.
+    if (pedido.enderecoAnterior && cliente?.enderecoEmRevisao) {
+      return gravarSeAindaNoStatus(repo, pedidoId, pedido, { ...pedido, usarEnderecoEntrega: false });
     }
     // Falta escolher entre rota e retirada nesta nota: promover agora soltaria
     // para o caminhão um pedido que ninguém confirmou que sai.
     if (aguardandoEscolhaDeModo(pedido)) {
-      await repo.salvarPedido(pedidoId, { ...pedido, usarEnderecoEntrega: false });
-      return { ok: true, status: 'pendente_de_decisao' };
+      return gravarSeAindaNoStatus(repo, pedidoId, pedido, { ...pedido, usarEnderecoEntrega: false });
     }
-    const cliente = await repo.obterCliente(pedido.clienteId);
     // `usarEnderecoEntrega: false` — o override acabou de ser recusado, então o
     // ponto só pode vir do cliente (statusForaDeRota com o pedido já decidido).
     const status = statusForaDeRota({ usarEnderecoEntrega: false }, Boolean(cliente?.coordenada));
-    await repo.salvarPedido(pedidoId, { ...pedido, usarEnderecoEntrega: false, status });
-    return { ok: true, status };
+    // Condicional em todos os ramos, como no decidirModoEntrega: o `set` cego
+    // do doc lido antes recriava o pedido apagado no meio da decisão.
+    return gravarSeAindaNoStatus(repo, pedidoId, pedido, { ...pedido, usarEnderecoEntrega: false, status });
   }
 
   // escolha === 'entrega': usa a coordenada ajustada no mapa; senão a que a
@@ -534,6 +580,11 @@ export async function decidirEnderecoEntrega(
   // não roteiriza, e mapear o cliente depois não resolveria o override (o pedido
   // ficaria preso). Sem coordenada, o operador precisa posicionar o pin.
   const coord = validarGeoPonto(coordenada) ?? pedido.coordenadaEntrega ?? null;
+  // O pin arrastado para longe ({0,0}, outro estado) deixava o pedido pronto e
+  // ele entrava no grupo da cidade, com o OSRM de Alagoas sem rota até lá.
+  if (coord && !dentroDeAlagoas(coord)) {
+    return { ok: false, status: 400, erro: 'O pin do endereço de entrega está fora de Alagoas — confira no mapa' };
+  }
   if (!coord) {
     return {
       ok: false,
@@ -546,13 +597,12 @@ export async function decidirEnderecoEntrega(
   const status: StatusPedido = aguardandoEscolhaDeModo(pedido)
     ? 'pendente_de_decisao'
     : 'pronto_para_rota';
-  await repo.salvarPedido(pedidoId, {
+  return gravarSeAindaNoStatus(repo, pedidoId, pedido, {
     ...pedido,
     usarEnderecoEntrega: true,
     coordenadaEntrega: coord,
     status,
   });
-  return { ok: true, status };
 }
 
 /**
@@ -665,17 +715,16 @@ export async function decidirModoEntrega(
     return {
       ok: false,
       status: 409,
-      erro: `Pedido ${pedido.numeroNota} já saiu para a rota — use a aba Rotas para desfazer`,
+      erro: `Nota ${pedido.numeroNota} já saiu para a rota — use a aba Rotas para desfazer`,
     };
   }
 
   if (escolha === 'retirada') {
-    await repo.salvarPedido(pedidoId, {
+    return gravarSeAindaNoStatus(repo, pedidoId, pedido, {
       ...pedido,
       modoEntrega: 'retirada',
       status: 'retirada',
     });
-    return { ok: true, status: 'retirada' };
   }
 
   // escolha === 'rota': só volta ao fluxo normal quando as OUTRAS perguntas da
@@ -691,8 +740,7 @@ export async function decidirModoEntrega(
   // reverter uma retirada para rota reabriria uma pergunta já fechada.
   const cadastroEmAberto = Boolean(pedido.enderecoAnterior) && Boolean(cliente?.enderecoEmRevisao);
   if (entregaEmAberto || cadastroEmAberto) {
-    await repo.salvarPedido(pedidoId, { ...comEscolha, status: 'pendente_de_decisao' });
-    return { ok: true, status: 'pendente_de_decisao' };
+    return gravarSeAindaNoStatus(repo, pedidoId, pedido, { ...comEscolha, status: 'pendente_de_decisao' });
   }
 
   // statusForaDeRota, e não `cliente.coordenada` direto: se o Admin Estoque
@@ -700,8 +748,31 @@ export async function decidirModoEntrega(
   // pedido é o override — mandá-lo para mapeamento em campo descartaria um pin
   // que já foi cravado no mapa.
   const status = statusForaDeRota(comEscolha, Boolean(cliente?.coordenada));
-  await repo.salvarPedido(pedidoId, { ...comEscolha, status });
-  return { ok: true, status };
+  return gravarSeAindaNoStatus(repo, pedidoId, pedido, { ...comEscolha, status });
+}
+
+/**
+ * Grava a decisão SÓ se o pedido ainda está no status em que foi lido. Entre a
+ * leitura e a escrita há idas ao banco, e o `set` cego por cima de uma
+ * publicação confirmada nesse meio deixava a rota com uma parada de um pedido
+ * que diz "retirada"; por cima do cancelado que a importação acabara de
+ * apagar, recriava o pedido que o ERP cancelou.
+ */
+async function gravarSeAindaNoStatus(
+  repo: Repositorio,
+  pedidoId: string,
+  lido: Pedido,
+  novo: Pedido,
+): Promise<ResultadoDecisao> {
+  const conflitos = await repo.atualizarPedidosSeStatus([{ id: pedidoId, statusEsperado: lido.status, dados: novo }]);
+  if (conflitos.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      erro: `Nota ${lido.numeroNota} mudou enquanto a decisão era gravada (entrou numa rota ou foi apagado) — atualize a tela`,
+    };
+  }
+  return { ok: true, status: novo.status };
 }
 
 /**
@@ -732,8 +803,13 @@ export async function refazerPontoDoCliente(
     mapeadoEm: null,
     trilhaAtivaId: null,
     // Descartado de propósito: o GPS errado do cadastro voltava como pin exato
-    // na planilha do dia seguinte, desfazendo o "refazer".
+    // na planilha do dia seguinte, desfazendo o "refazer". A busca abaixo (e a
+    // localização em lotes) também o recusa: o mesmo endereço devolve o mesmo
+    // ponto, e ele voltava como exato na hora.
     pontoDescartado: cliente.coordenada,
+    // "Refazer" é o Admin pedindo a busca de novo: uma marca antiga de "sem
+    // resultado" não pode impedi-la.
+    buscaSemResultado: null,
   } satisfies Partial<Cliente>;
   await repo.atualizarCliente(clienteId, limpeza);
   if (cliente.trilhaAtivaId) await repo.atualizarTrilha(cliente.trilhaAtivaId, { ativa: false });
@@ -767,8 +843,7 @@ async function realinharPedidosDoCliente(
   clienteTemPonto: boolean,
 ): Promise<void> {
   const alteracoes: Array<{ id: string; statusEsperado: StatusPedido; dados: Pedido }> = [];
-  for (const { id, ...pedido } of await repo.listarPedidos()) {
-    if (pedido.clienteId !== clienteId) continue;
+  for (const { id, ...pedido } of await repo.pedidosDoCliente(clienteId)) {
     if (pedido.status !== 'pronto_para_rota' && pedido.status !== 'pendente_de_mapeamento') continue;
     const novo = statusForaDeRota(pedido, clienteTemPonto);
     if (pedido.status !== novo) alteracoes.push({ id, statusEsperado: pedido.status, dados: { ...pedido, status: novo } });
@@ -803,8 +878,8 @@ async function liberarPedidosEmRevisao(
   clienteId: string,
   status: StatusPedido,
 ): Promise<void> {
-  for (const { id, ...dados } of await repo.listarPedidos()) {
-    if (dados.clienteId !== clienteId) continue;
+  const alteracoes: Array<{ id: string; statusEsperado: StatusPedido; dados: Pedido }> = [];
+  for (const { id, ...dados } of await repo.pedidosDoCliente(clienteId)) {
     if (dados.status !== 'pendente_de_decisao' || !dados.enderecoAnterior) continue;
     if (dados.enderecoEntrega && dados.usarEnderecoEntrega === undefined) continue;
     // Mesma razão dos outros dois pontos: a nota pode ter ficado presa também
@@ -813,11 +888,46 @@ async function liberarPedidosEmRevisao(
     // Por pedido, não o status-base direto: quem tem override de entrega (8.4)
     // carrega o próprio ponto e sai pronto mesmo que o cliente tenha acabado de
     // perder o dele num remapeamento.
-    await repo.salvarPedido(id, {
-      ...dados,
-      status: statusForaDeRota(dados, status === 'pronto_para_rota'),
+    alteracoes.push({
+      id,
+      statusEsperado: 'pendente_de_decisao',
+      dados: { ...dados, status: statusForaDeRota(dados, status === 'pronto_para_rota') },
     });
   }
+  // Condicional, como o realinhar: o `set` cego do doc lido antes recriava o
+  // pedido apagado (cancelado no ERP) no meio da decisão.
+  await repo.atualizarPedidosSeStatus(alteracoes);
+}
+
+/**
+ * O inverso da liberação: pedido que JÁ estava pronto quando a mudança de
+ * endereço do cliente chegou também espera a decisão (seção 8.3). A revisão só
+ * segurava a nota que a abriu, e as outras do mesmo cliente seguiam prontas —
+ * a rota imprimia o endereço NOVO e navegava para o ponto do ANTIGO. Roda no
+ * fim de cada importação, para qualquer origem (XML, planilha, romaneio) e
+ * qualquer ordem de chegada das notas na remessa. Quem tem override de entrega
+ * (8.4) carrega o próprio ponto e não depende do cadastro. Devolve quantos
+ * foram segurados.
+ */
+export async function segurarProntosEmRevisao(repo: Repositorio): Promise<number> {
+  const emRevisao = new Map(
+    (await repo.clientesComEnderecoEmRevisao()).map((c) => [c.id, c.enderecoEmRevisao!] as const),
+  );
+  if (emRevisao.size === 0) return 0;
+  const alteracoes: Array<{ id: string; statusEsperado: StatusPedido; dados: Pedido }> = [];
+  for (const { id, ...pedido } of await repo.pedidosComStatus('pronto_para_rota')) {
+    const anterior = emRevisao.get(pedido.clienteId);
+    if (!anterior) continue;
+    if (pedido.usarEnderecoEntrega === true && pedido.coordenadaEntrega) continue;
+    alteracoes.push({
+      id,
+      statusEsperado: 'pronto_para_rota',
+      dados: { ...pedido, status: 'pendente_de_decisao', enderecoAnterior: anterior },
+    });
+  }
+  // Condicional: o pedido publicado no meio não sai da rota pelas costas.
+  const pulados = await repo.atualizarPedidosSeStatus(alteracoes);
+  return alteracoes.length - pulados.length;
 }
 
 export { ehEnderecoRural };

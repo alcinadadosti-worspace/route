@@ -98,15 +98,57 @@ export function somarEnvios(envios: Envio[]): RelatorioImportacao | null {
 /**
  * Dos clientes que o lote pede para completar, os que já foram resolvidos FORA
  * desta tela (aba Clientes, outro computador): o servidor diz quem ainda
- * espera, e quem não está na resposta sai da lista.
+ * espera, e quem ele CONFERIU e não está na resposta sai da lista.
+ *
+ * Só o conferido: o servidor olha no máximo 200 ids por consulta e ignora o
+ * resto em silêncio. Tomar "não voltou na resposta" por "foi completado" fazia
+ * sumir, com o rótulo "dados já completados em outra tela", o formulário de
+ * quem passava do 200º — sem ninguém ter completado nada.
  */
 export function resolvidosFora(
   aCompletar: ClienteACompletar[],
   aindaEsperam: string[],
   completados: Record<string, string>,
+  conferidos: ReadonlySet<string>,
 ): string[] {
   const esperam = new Set(aindaEsperam);
-  return aCompletar.filter((c) => !(c.id in completados) && !esperam.has(c.id)).map((c) => c.id);
+  return aCompletar
+    .filter((c) => !(c.id in completados) && conferidos.has(c.id) && !esperam.has(c.id))
+    .map((c) => c.id);
+}
+
+/** Quantos ids o servidor confere por consulta (`/api/clientes/a-completar`). */
+export const IDS_POR_CONFERENCIA = 200;
+
+/**
+ * O formato de id de cliente que o servidor aceita nessa consulta (o mesmo
+ * `ID_DE_CLIENTE` da API): o que não casa ele descarta sem dizer — e não pode
+ * contar como conferido.
+ */
+const ID_DE_CLIENTE = /^([0-9a-f]{64}|\d{1,20})$/;
+
+/**
+ * Pergunta ao servidor, de 200 em 200, quem ainda espera dados. Devolve o que
+ * foi CONFERIDO de fato e, disso, quem ainda espera. Um lote que falha (rede,
+ * API acordando) para a conferência: o que não foi perguntado fica como está.
+ */
+export async function conferirAindaACompletar(
+  ids: string[],
+  consultar: (lote: string[]) => Promise<string[]>,
+): Promise<{ conferidos: Set<string>; aindaEsperam: string[] }> {
+  const validos = [...new Set(ids)].filter((id) => ID_DE_CLIENTE.test(id));
+  const conferidos = new Set<string>();
+  const aindaEsperam: string[] = [];
+  for (let i = 0; i < validos.length; i += IDS_POR_CONFERENCIA) {
+    const lote = validos.slice(i, i + IDS_POR_CONFERENCIA);
+    try {
+      aindaEsperam.push(...(await consultar(lote)));
+    } catch {
+      break;
+    }
+    for (const id of lote) conferidos.add(id);
+  }
+  return { conferidos, aindaEsperam };
 }
 
 /** O que a lista do lote mostra de cada envio. */

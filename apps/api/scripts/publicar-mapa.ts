@@ -19,12 +19,17 @@ import type { MapaOffline } from '@rota/shared';
  *   npm run publicar-mapa -w @rota/api -- /caminho/absoluto/arquivo.pmtiles <versao AAAAMMDD>
  */
 
-const [arquivo, versao] = process.argv.slice(2);
+const argumentos = process.argv.slice(2);
+const forcar = argumentos.includes('--forcar');
+const [arquivo, versao] = argumentos.filter((a) => a !== '--forcar');
 
 if (!arquivo || !versao || !/^\d{8}$/.test(versao)) {
-  console.error('Uso: publicar-mapa <arquivo.pmtiles> <versao AAAAMMDD>');
+  console.error('Uso: publicar-mapa <arquivo.pmtiles> <versao AAAAMMDD> [--forcar]');
   process.exit(1);
 }
+
+/** Só os arquivos do mapa entram na conta da limpeza — nada mais em `mapas/`. */
+const NOME_DO_MAPA = /^mapas\/alagoas-(\d{8})\.pmtiles$/;
 
 const conteudo = process.env.FIREBASE_SERVICE_ACCOUNT;
 if (!conteudo && !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
@@ -41,6 +46,22 @@ const db = getFirestore(app);
 const bucket = getStorage(app).bucket();
 
 const destino = `mapas/alagoas-${versao}.pmtiles`;
+
+// Versão MAIS VELHA que a mais nova publicada (ano digitado errado, rollback):
+// a limpeza abaixo a apagaria logo depois de a config apontar para ela, e todo
+// aparelho passaria a ver "atualização" de um arquivo que não existe — o
+// download falhava e aparelho novo ficava sem mapa. Só de propósito.
+const [existentes] = await bucket.getFiles({ prefix: 'mapas/' });
+const versoes = existentes.map((f) => NOME_DO_MAPA.exec(f.name)?.[1]).filter((v): v is string => Boolean(v));
+const maisNova = versoes.sort().at(-1);
+if (maisNova && versao < maisNova && !forcar) {
+  console.error(
+    `A versão ${versao} é mais velha que a publicada ${maisNova}. Confira a data; ` +
+      'para voltar a um mapa antigo de propósito, passe --forcar.',
+  );
+  process.exit(1);
+}
+
 const { size } = await stat(arquivo);
 console.log(`Enviando ${basename(arquivo)} (${(size / 1e6).toFixed(1)} MB) → ${destino}…`);
 
@@ -66,14 +87,17 @@ console.log(`config/geral.mapa → versão ${versao} (${destino}).`);
 // anterior. Ordenar por nome basta: `alagoas-AAAAMMDD.pmtiles` é cronológico.
 // Derivar do próprio Storage (e não da config, que já aponta para a nova)
 // deixa a limpeza correta mesmo se o script rodar duas vezes no mesmo dia.
+// O `destino` fica SEMPRE: é para ele que a config acabou de apontar.
 const [arquivos] = await bucket.getFiles({ prefix: 'mapas/' });
-const manter = new Set(
-  arquivos
+const doMapa = arquivos.filter((f) => NOME_DO_MAPA.test(f.name));
+const manter = new Set([
+  destino,
+  ...doMapa
     .map((f) => f.name)
     .sort()
     .slice(-2),
-);
-for (const f of arquivos) {
+]);
+for (const f of doMapa) {
   if (!manter.has(f.name)) {
     await f.delete();
     console.log(`Removido: ${f.name}`);

@@ -35,16 +35,39 @@ import { tipoDeRede } from './mapaOffline';
 import {
   aoFalharSincronizacao,
   fecharRota,
+  novoIdDeEntrega,
+  paradasEfetivas,
   posicaoAtual,
   reabrirRota,
   registrarAviso,
   registrarRecibo,
   registrarResultado,
 } from './servicoEntrega';
-import { excecoesPorResolver, paradasPorResolver, separarRotas, type AbaRota } from './rotaAtiva';
+import {
+  AVISO_ROTA_FECHADA,
+  excecoesPorResolver,
+  paradasPorResolver,
+  rotaAceitaConfirmacao,
+  separarRotas,
+  type AbaRota,
+} from './rotaAtiva';
 import { dispararProcessamento, ordemSugerida, reconciliarRota } from './servicoMapeamento';
-import { processarFilaComprovantes, processarFilaFotos } from './servicoFotos';
-import { usePosicao } from './usePosicao';
+import {
+  descartarComprovanteGuardado,
+  guardarComprovante,
+  processarFilaComprovantes,
+  processarFilaFotos,
+} from './servicoFotos';
+import { comPrazo, fecharSeForDaParada, posicaoParaRegistro, PRAZO_FOTO_MS } from './registroEntrega';
+import {
+  depoisDaReconciliacao,
+  juntarFalha,
+  pedeReconciliacao,
+  textoDaFalha,
+  type FalhaDeSincronizacao,
+} from './falhaSync';
+import { useCacheEmMemoria } from './cacheOffline';
+import { usePosicao, type LeituraGps } from './usePosicao';
 import { useCompartilharPosicao } from './useCompartilharPosicao';
 import { aplicarOrdemSugerida, ordemIncerta, ordenarPorProximidade } from './proximidade';
 import { formatarDistancia } from './formato';
@@ -184,22 +207,35 @@ export function App() {
     if (rotas.find((r) => r.id === rotaEscolhidaId)?.status === 'concluida') setAbaRota('fechadas');
   }, [rotas, rotaEscolhidaId, abaRota]);
 
-  /** Confirmação recusada pelo servidor (ver `aoFalharSincronizacao`). */
-  const [falhaSync, setFalhaSync] = useState<string | null>(null);
+  /**
+   * Escritas recusadas pelo servidor (ver `aoFalharSincronizacao`). A faixa só
+   * sai quando a conferência APLICOU algo ou quando o motorista dispensa —
+   * sumir porque o servidor respondeu "nada a aplicar" escondia justamente o
+   * registro que não existe.
+   */
+  const [falhasSync, setFalhasSync] = useState<FalhaDeSincronizacao[]>([]);
   useEffect(
     () =>
-      aoFalharSincronizacao(({ rotaId, oQue }) => {
-        setFalhaSync(oQue);
-        // O registro de entrega foi aceito; o servidor o devolve à rota.
+      aoFalharSincronizacao((falha) => {
+        setFalhasSync((atuais) => juntarFalha(atuais, falha));
+        if (!pedeReconciliacao(falha.tipo)) return;
+        // O registro de entrega vai à parte do lote; por ele o servidor
+        // devolve a confirmação à rota.
         const tentar = () =>
-          reconciliarRota(rotaId)
-            .then(() => setFalhaSync(null))
+          reconciliarRota(falha.rotaId)
+            .then((aplicadas) =>
+              setFalhasSync((atuais) => depoisDaReconciliacao(atuais, falha.rotaId, aplicadas)),
+            )
             .catch(() => undefined);
         if (navigator.onLine) void tentar();
         else window.addEventListener('online', () => void tentar(), { once: true });
       }),
     [],
   );
+  /** A foto do comprovante não foi guardada e a entrega seguiu sem ela. */
+  const [fotoNaoGuardada, setFotoNaoGuardada] = useState(false);
+  /** O Firestore caiu para cache em memória (ver `cacheOffline.ts`). */
+  const cacheEmMemoria = useCacheEmMemoria();
   const dossies = useClientesDaRota(rota);
   const config = useConfigGeral(usuario?.uid ?? null);
   const mapaOffline = useMapaOffline(config);
@@ -374,28 +410,53 @@ export function App() {
     pedidoId: string | undefined,
     resultado: ResultadoEntrega,
     comprovante: { recebidoPor?: string | null; foto?: Blob | null } = {},
+    leituraDaTela: LeituraGps | null = null,
   ): Promise<boolean> {
     if (!rota || !pedidoId || !usuario) return false;
-    const parada = rota.paradas.find((p) => p.pedidoId === pedidoId);
+    // Paradas EFETIVAS: a confirmação de milissegundos atrás ainda não voltou
+    // no snapshot da tela (ver `remendos.ts`).
+    const parada = paradasEfetivas(rota).find((p) => p.pedidoId === pedidoId);
     if (!parada) return false;
     // Parada já resolvida não gera segunda entrega (proteção contra toque
     // duplo) — mas conta como "feito": quem chamou pode fechar a tela.
     if (parada.status === 'entregue' || parada.status === 'insucesso') return true;
+    // Rota fechada: recusa ANTES do GPS, dizendo o que fazer. Confirmar a
+    // reabriria sozinha; reabrir é decisão dele.
+    if (!rotaAceitaConfirmacao(rota)) {
+      window.alert(AVISO_ROTA_FECHADA);
+      return false;
+    }
     if (confirmandoRef.current.has(pedidoId)) return false;
     confirmandoRef.current.add(pedidoId);
+    const entregaId = novoIdDeEntrega();
+    // A foto vai para a fila do aparelho JÁ, em paralelo com o GPS da guarda —
+    // a espera dela some dentro da do GPS. O registro só leva o caminho se ela
+    // estiver guardada: ele é imutável e não aceitaria corrigir depois.
+    const gravandoFoto = comprovante.foto ? guardarComprovante(entregaId, comprovante.foto) : null;
+    // Recusa do OPFS é tratada adiante (prazo/descarte); isto só evita o
+    // "unhandled rejection" enquanto a guarda de distância espera o GPS.
+    gravandoFoto?.catch(() => undefined);
+    let fotoNoRegistro = false;
     try {
       // Destino "a mapear" tem pin sabidamente grosseiro (aproximado no
       // município): cobrar distância dele seria alarme falso em toda entrega.
       const pinConfiavel =
         paradas.find((pt) => pt.pedidoId === pedidoId)?.status !== 'trilha';
+      // Posição do REGISTRO. Sem guarda (destino "a mapear") não há espera de
+      // GPS — e não ganha uma: vale a leitura que a tela já tem, se recente.
+      let posicao = posicaoParaRegistro(leituraDaTela ?? posicaoLista, Date.now());
       if (pinConfiavel) {
-        const posicao = await posicaoAtual();
+        const lida = await posicaoAtual();
+        // A MESMA leitura da guarda vai para o registro. Antes ele lia o GPS de
+        // novo DEPOIS de gravar a rota (até 8 s), e o app morto nessa janela —
+        // o Android mata o PWA ao abrir o WhatsApp do recibo — perdia o registro.
+        posicao = lida ?? posicao;
         // Pin confirmado em campo manda sobre a coordenada da publicação — a
         // MESMA precedência da navegação e do mapa. Medir contra o pin velho
         // acusaria distância errada justamente no cliente recém-corrigido.
         const referencia =
           dossies[parada.clienteId]?.cliente?.coordenada ?? parada.coordenada;
-        const distancia = posicao ? distanciaEmMetros(posicao, referencia) : null;
+        const distancia = lida ? distanciaEmMetros(lida, referencia) : null;
         if (distancia != null && distancia > LIMIAR_GUARDA_M) {
           const acao =
             resultado === 'entregue' ? 'Confirmar a entrega' : 'Registrar o insucesso';
@@ -409,18 +470,48 @@ export function App() {
           }
         }
       }
-      // Relida DEPOIS do GPS: confirmações dentro dessa janela partiam do mesmo
-      // array e a segunda desfazia a primeira.
+      // Estourado o prazo, a entrega segue SEM foto e o motorista é avisado:
+      // travar a confirmação na porta por causa da foto é pior.
+      const fotoGuardada = gravandoFoto ? await comPrazo(gravandoFoto, PRAZO_FOTO_MS) : false;
+      // Relida DEPOIS das esperas: confirmações dentro dessa janela partiam do
+      // mesmo array e a segunda desfazia a primeira. A tela pode ainda não ter
+      // a confirmação de agora há pouco — `paradasEfetivas` tem.
       const rotaAgora = rotaAtualRef.current;
-      const paradaAgora = rotaAgora?.paradas.find((p) => p.pedidoId === pedidoId);
-      if (!rotaAgora || rotaAgora.id !== rota.id || !paradaAgora) return false;
+      if (!rotaAgora || rotaAgora.id !== rota.id) return false;
+      const paradaAgora = paradasEfetivas(rotaAgora).find((p) => p.pedidoId === pedidoId);
+      if (!paradaAgora) return false;
       if (paradaAgora.status === 'entregue' || paradaAgora.status === 'insucesso') return true;
-      registrarResultado(rotaAgora, paradaAgora, resultado, usuario.uid, comprovante);
-      setInsucessoAberto(null);
-      setComprovanteDe(null);
+      if (!rotaAceitaConfirmacao(rotaAgora)) {
+        window.alert(AVISO_ROTA_FECHADA);
+        return false;
+      }
+      // Lote rota+pedido e registro de entrega no MESMO tick, sem espera no meio.
+      registrarResultado(rotaAgora, pedidoId, resultado, usuario.uid, {
+        entregaId,
+        posicao,
+        recebidoPor: comprovante.recebidoPor,
+        fotoGuardada,
+      });
+      fotoNoRegistro = fotoGuardada;
+      if (fotoGuardada) void processarFilaComprovantes();
+      else if (comprovante.foto) setFotoNaoGuardada(true);
+      // Só fecha o comprovante DESTA parada. Fechar qualquer um apagava o da
+      // parada seguinte, aberto e preenchido (nome digitado, foto tirada)
+      // enquanto esta esperava o GPS — duas clientes na mesma casa.
+      setInsucessoAberto(fecharSeForDaParada(pedidoId));
+      setComprovanteDe(fecharSeForDaParada(pedidoId));
       return true;
     } finally {
       confirmandoRef.current.delete(pedidoId);
+      // Foto guardada sem registro que a aponte (guarda cancelada, prazo
+      // estourado, parada já resolvida) sai da fila — senão subia órfã. Se a
+      // gravação ainda não terminou, o descarte roda depois dela.
+      if (gravandoFoto && !fotoNoRegistro) {
+        void gravandoFoto.then(
+          () => descartarComprovanteGuardado(entregaId),
+          () => undefined,
+        );
+      }
     }
   }
 
@@ -607,8 +698,8 @@ export function App() {
         parametrosAviso={parametrosAviso}
         outrasParadas={outrasParadas}
         aoTrocarParada={setNavegandoPara}
-        aoResolver={(pedidoId, resultado, comprovante) =>
-          resolver(pedidoId, resultado, comprovante ?? {})
+        aoResolver={(pedidoId, resultado, comprovante, leituraDaTela) =>
+          resolver(pedidoId, resultado, comprovante ?? {}, leituraDaTela ?? null)
         }
         aoFechar={() => setNavegandoPara(null)}
       />
@@ -673,6 +764,15 @@ export function App() {
         </div>
       </header>
 
+      {/* Discreta e permanente: não bloqueia nada (com rede tudo sobe na hora),
+          mas sem sinal ele precisa saber que fechar o app perde o que confirmou. */}
+      {cacheEmMemoria && (
+        <div className="faixa-cache-memoria" role="status">
+          ⚠ Este aparelho não está guardando os registros sem sinal. Com rede, tudo sobe na
+          hora; sem rede, não feche o app até o sinal voltar.
+        </div>
+      )}
+
       {rota && (
         <div className="faixa-rota">ROTA PUBLICADA · {rota.distanciaTotalKm} km · {Math.floor(rota.duracaoTotalMin / 60)}h{String(rota.duracaoTotalMin % 60).padStart(2, '0')}</div>
       )}
@@ -723,7 +823,9 @@ export function App() {
               paradas={pontosMapa}
               polyline={rota.polylinePlanejada}
               estilo={estilo}
-              aoEscolherParada={setNavegandoPara}
+              // Rota fechada é histórico: navegar até a parada levava a
+              // confirmá-la, e confirmar reabria a rota sozinha.
+              aoEscolherParada={rotaAceitaConfirmacao(rota) ? setNavegandoPara : undefined}
               paradaFocada={paradaFocada}
               aoFocarParada={setParadaFocada}
             />
@@ -819,11 +921,28 @@ export function App() {
         </>
       )}
 
-      {falhaSync && (
-        <div className="aviso-outra-rota" role="alert">
-          ⚠ Uma {falhaSync} não entrou na rota: ela mudou no escritório enquanto você estava sem
-          sinal. O registro ficou guardado e o sistema confere sozinho quando houver rede — se a
-          parada continuar "a entregar", avise o escritório.
+      {/* Escritas recusadas: uma frase por tipo, e a faixa fica até a
+          conferência aplicar ou ele dispensar — sumir sozinha escondia o
+          registro que não ficou guardado. */}
+      {falhasSync.length > 0 && (
+        <div className="aviso-outra-rota aviso-dispensavel" role="alert">
+          {falhasSync.map((f) => (
+            <p key={`${f.rotaId}:${f.tipo}`}>⚠ {textoDaFalha(f.tipo)}</p>
+          ))}
+          <button type="button" onClick={() => setFalhasSync([])}>
+            Entendi
+          </button>
+        </div>
+      )}
+      {fotoNaoGuardada && (
+        <div className="aviso-outra-rota aviso-dispensavel" role="alert">
+          <p>
+            ⚠ A foto do comprovante não foi guardada neste aparelho (memória cheia ou sem
+            permissão). A entrega foi registrada SEM foto.
+          </p>
+          <button type="button" onClick={() => setFotoNaoGuardada(false)}>
+            Entendi
+          </button>
         </div>
       )}
       {rota && (

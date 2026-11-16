@@ -7,7 +7,9 @@ import {
   decidirMudancaEndereco,
   importarXmls,
   refazerPontoDoCliente,
+  segurarProntosEmRevisao,
 } from './servico.js';
+import { salvarDadosDoCliente } from './dados-cliente.js';
 import { RepositorioMemoria } from '../db/repositorio.js';
 import { parseNfe } from '../nfe/parser.js';
 import type { Cliente, EnderecoFiscal, Pedido } from '@rota/shared';
@@ -148,7 +150,10 @@ test('refazer o ponto sincroniza os pedidos ainda não roteirizados', async () =
   await repo.salvarPedido('em-rota', { ...dados, status: 'em_rota' });
 
   // Endereço rural que não geocodifica → volta para mapeamento em campo.
+  const antes = repo.leiturasDaColecaoDePedidos;
   await refazerPontoDoCliente(repo, clienteId);
+  // Um cliente só não lê a coleção inteira: eram 3000 leituras num clique.
+  assert.equal(repo.leiturasDaColecaoDePedidos, antes);
 
   const pedidos = await repo.listarPedidos();
   assert.equal(
@@ -280,6 +285,46 @@ test('mudança de endereço segura o pedido em decisão e NÃO descarta o pin', 
   assert.equal(cliente.enderecoFiscal.logradouro, 'POVOADO BREJO DOS BOIS');
   assert.deepEqual(cliente.coordenada, { lat: -9.925, lng: -36.47 });
   assert.equal(cliente.statusMapeamento, 'mapeado');
+});
+
+test('pedido que JÁ estava pronto também espera a decisão quando o endereço muda', async () => {
+  // A revisão só segurava a nota que a abriu: a outra, pronta de antes, saía
+  // na rota com o endereço NOVO impresso e o ponto do ANTIGO na navegação.
+  const repo = new RepositorioMemoria();
+  const clienteId = await comClienteExistente(repo);
+  const pronto = (id: string, extra: Partial<Pedido> = {}): Pedido => ({
+    numeroNota: 9,
+    serie: 1,
+    numeroPedido: id,
+    lote: null,
+    clienteId,
+    emitidoEm: '2026-03-01T10:00:00-03:00',
+    itens: [],
+    valorTotal: 1,
+    volumes: 1,
+    pesoBrutoKg: 1,
+    status: 'pronto_para_rota',
+    rotaId: null,
+    xmlStoragePath: null,
+    ...extra,
+  });
+  await repo.salvarPedido('velho', pronto('velho'));
+  await repo.salvarPedido('com-override', pronto('com-override', { usarEnderecoEntrega: true, coordenadaEntrega: { lat: -9.9, lng: -36.4 } }));
+  await repo.salvarPedido('na-rua', pronto('na-rua', { status: 'em_rota', rotaId: '2026-03-01_aaaa0001' }));
+
+  await importarXmls([{ nome: 'a.xml', conteudo: xml }], repo);
+  assert.equal(await segurarProntosEmRevisao(repo), 1);
+
+  const velho = (await repo.obterPedido('velho'))!;
+  assert.equal(velho.status, 'pendente_de_decisao');
+  assert.equal(velho.enderecoAnterior?.logradouro, 'RUA ANTIGA');
+  assert.equal((await repo.obterPedido('com-override'))!.status, 'pronto_para_rota', 'o override carrega o próprio ponto');
+  assert.equal((await repo.obterPedido('na-rua'))!.status, 'em_rota', 'o que já saiu não é mexido');
+  // Respondida a mudança ("manter"), os dois voltam juntos.
+  const decisao = await decidirMudancaEndereco(repo, 'velho', 'manter');
+  assert.ok(decisao.ok);
+  assert.equal((await repo.obterPedido('velho'))!.status, 'pronto_para_rota');
+  assert.equal(await segurarProntosEmRevisao(repo), 0);
 });
 
 /** Mesma nota com outra chave de acesso: segunda nota do MESMO cliente. */
@@ -675,6 +720,20 @@ test('decidir pela ENTREGA com pin ajustado usa a coordenada enviada', async () 
   assert.ok(r.ok);
   const atualizado = (await repo.listarPedidos())[0]!;
   assert.deepEqual(atualizado.coordenadaEntrega, { lat: -9.7, lng: -35.8 });
+});
+
+test('decidir pela ENTREGA com o pin fora de Alagoas é recusado, e o pedido segue em decisão', async () => {
+  // {0,0} deixava o pedido pronto, e ele entrava no grupo da cidade.
+  const repo = new RepositorioMemoria();
+  await importarXmls([{ nome: 'a.xml', conteudo: xmlComEntregaDivergente() }], repo, geoOk);
+  const pedido = (await repo.listarPedidos())[0]!;
+
+  for (const coordenada of [{ lat: 0, lng: 0 }, { lat: -23.55, lng: -46.63 }]) {
+    const r = await decidirEnderecoEntrega(repo, pedido.id, 'entrega', coordenada);
+    assert.equal(r.ok, false);
+    if (!r.ok) assert.match(r.erro, /fora de Alagoas/);
+  }
+  assert.equal((await repo.obterPedido(pedido.id))!.status, 'pendente_de_decisao');
 });
 
 test('decidir pela ENTREGA sem coordenada é rejeitado (obriga posicionar o pin)', async () => {
@@ -1171,4 +1230,254 @@ test('nota de ROTA sem peso continua contando — é a que o caminhão carrega �
 
   assert.equal(relatorio.retiradaAConfirmar, 0);
   assert.equal(relatorio.semCarga, 1);
+});
+
+/* ---------- Varredura de 29/10/2026: cada teste reproduz um defeito encontrado ---------- */
+
+/**
+ * Repositório com latência de REDE no `obterPedido`. O fake em memória responde
+ * na mesma volta do laço de eventos, e foi isso que escondeu a corrida do dedupe
+ * da remessa: no Firestore (~100 ms por ida) as duas cópias passavam juntas.
+ */
+function comLatencia(ms = 20): RepositorioMemoria {
+  const repo = new RepositorioMemoria();
+  const obter = repo.obterPedido.bind(repo);
+  repo.obterPedido = async (id) => {
+    await new Promise((r) => setTimeout(r, ms));
+    return obter(id);
+  };
+  return repo;
+}
+
+test('com latência de rede, duas notas do MESMO pedido no mesmo lote viram um pedido só', async () => {
+  // Sintoma: as duas entravam, duas paradas para a mesma entrega — e o
+  // cancelamento pela planilha apagava uma só, a outra seguia para a rota.
+  const repo = comLatencia();
+  const outraNotaDoMesmoPedido = xml.replaceAll(
+    '27260314750618000155550010002761651000070282',
+    '27260314750618000155550010002761661000070299',
+  );
+  const relatorio = await importarXmls(
+    [
+      { nome: 'n1.xml', conteudo: xml },
+      { nome: 'n2.xml', conteudo: outraNotaDoMesmoPedido },
+    ],
+    repo,
+  );
+
+  assert.equal(relatorio.importados, 1);
+  assert.equal(relatorio.duplicados, 1);
+  assert.equal((await repo.listarPedidos()).length, 1);
+});
+
+test('com latência de rede, o mesmo arquivo duas vezes no mesmo lote conta como duplicado', async () => {
+  const repo = comLatencia();
+  const relatorio = await importarXmls(
+    [
+      { nome: 'x.xml', conteudo: xml },
+      { nome: 'x-copia.xml', conteudo: xml },
+    ],
+    repo,
+  );
+
+  assert.equal(relatorio.importados, 1);
+  assert.equal(relatorio.duplicados, 1);
+  assert.equal(relatorio.pendentesDeMapeamento, 1, 'o contador não pode dobrar');
+});
+
+function pedidoProntoDe(clienteId: string, numeroPedido = '520000001'): Pedido {
+  return {
+    numeroNota: 1,
+    serie: 1,
+    numeroPedido,
+    lote: null,
+    clienteId,
+    emitidoEm: '2026-10-20T00:00:00-03:00',
+    itens: [],
+    valorTotal: 10,
+    volumes: 1,
+    pesoBrutoKg: 1,
+    status: 'pronto_para_rota',
+    rotaId: null,
+    xmlStoragePath: null,
+  };
+}
+
+test('refazer ponto: a busca que devolve o MESMO ponto descartado não o restaura', async () => {
+  // Sintoma: o ↺ num cliente `geocodificado` no centro da cidade buscava o
+  // mesmo endereço, recebia o mesmo ponto e o gravava de novo como exato — o
+  // botão não fazia nada e ainda pagava a busca.
+  const repo = new RepositorioMemoria();
+  const centro = { lat: -9.925, lng: -36.47 };
+  const clienteId = await comClienteExistente(
+    repo,
+    { coordenada: centro, statusMapeamento: 'geocodificado', mapeadoPor: null, mapeadoEm: null },
+    {},
+  );
+  await repo.salvarPedido('520000001', pedidoProntoDe(clienteId));
+
+  const r = await refazerPontoDoCliente(repo, clienteId, {
+    async geocodificar() {
+      return { coordenada: centro, precisa: true, municipioConfere: true };
+    },
+  });
+
+  assert.ok(r.ok);
+  assert.equal(r.status, 'pendente_de_mapeamento');
+  const cliente = (await repo.obterCliente(clienteId))!;
+  assert.equal(cliente.coordenada, null);
+  assert.equal(cliente.statusMapeamento, 'nao_mapeado');
+  assert.equal((await repo.obterPedido('520000001'))!.status, 'pendente_de_mapeamento');
+});
+
+test('nota XML não devolve o telefone que o Admin apagou nem troca o que ele corrigiu', async () => {
+  const repo = new RepositorioMemoria();
+  await importarXmls([{ nome: 'a.xml', conteudo: xml }], repo);
+  const parse = await parseNfe(xml);
+  assert.ok(parse.ok);
+  const clienteId = parse.nota.destinatario.clienteId;
+
+  await salvarDadosDoCliente(repo, clienteId, { telefone: '' });
+  await importarXmls([{ nome: 'b.xml', conteudo: xmlComChave(1) }], repo);
+  assert.equal((await repo.obterCliente(clienteId))!.telefone, null, 'o apagado não volta');
+
+  await salvarDadosDoCliente(repo, clienteId, { telefone: '(82) 98111-2222' });
+  await importarXmls([{ nome: 'c.xml', conteudo: xmlComChave(2) }], repo);
+  assert.equal((await repo.obterCliente(clienteId))!.telefone, '+5582981112222', 'o corrigido fica');
+});
+
+/** Nota `i` com data de emissão e logradouro trocados. */
+function notaEm(i: number, dhEmi: string, logradouro: string): string {
+  return xmlComChave(i)
+    .replace('2026-03-11T09:14:00-03:00', dhEmi)
+    .replace('<xLgr>POVOADO BREJO DOS BOIS</xLgr>', `<xLgr>${logradouro}</xLgr>`);
+}
+
+test('nota XML mais velha importada depois da mais nova não faz o endereço regredir', async () => {
+  // Sintoma: o cadastro voltava para RUA VELHA com a revisão "de RUA VELHA" —
+  // antes e depois iguais na aba Decisões, o Admin mantinha o ponto e o
+  // pedido de abril saía para a porta antiga.
+  const repo = new RepositorioMemoria();
+  const clienteId = await comClienteExistente(repo, {}, { logradouro: 'RUA VELHA' });
+
+  await importarXmls([{ nome: 'abril.xml', conteudo: notaEm(2, '2026-04-10T09:00:00-03:00', 'RUA NOVA') }], repo);
+  await importarXmls([{ nome: 'marco.xml', conteudo: notaEm(1, '2026-03-10T09:00:00-03:00', 'RUA VELHA') }], repo);
+
+  const cliente = (await repo.obterCliente(clienteId))!;
+  assert.equal(cliente.enderecoFiscal.logradouro, 'RUA NOVA');
+  assert.equal(cliente.enderecoEmRevisao?.logradouro, 'RUA VELHA');
+});
+
+test('XML: endereço sem resultado DEFINITIVO é pago uma vez — nem as outras notas nem a remessa seguinte buscam de novo', async () => {
+  // Sintoma: cinco notas da mesma revendedora rural, cinco buscas pagas pelo
+  // mesmo endereço que a Google não acha.
+  const repo = new RepositorioMemoria();
+  let chamadas = 0;
+  const semResultado = {
+    async geocodificar() {
+      chamadas += 1;
+      return null;
+    },
+  };
+  await importarXmls(
+    [0, 1, 2, 3, 4].map((i) => ({ nome: `n${i}.xml`, conteudo: xmlComChave(i) })),
+    repo,
+    semResultado,
+  );
+  assert.equal(chamadas, 1);
+  await importarXmls([{ nome: 'n5.xml', conteudo: xmlComChave(5) }], repo, semResultado);
+  assert.equal(chamadas, 1);
+  assert.ok((await repo.listarClientes())[0]!.buscaSemResultado?.chave);
+});
+
+test('XML: erro PASSAGEIRO da Google não grava a marca — a nota entra pendente e a próxima tenta de novo', async () => {
+  const repo = new RepositorioMemoria();
+  let chamadas = 0;
+  const relatorio = await importarXmls(
+    [0, 1].map((i) => ({ nome: `n${i}.xml`, conteudo: xmlComChave(i) })),
+    repo,
+    {
+      async geocodificar() {
+        chamadas += 1;
+        throw new Error('timeout');
+      },
+    },
+  );
+  assert.equal(relatorio.importados, 2);
+  assert.equal(relatorio.pendentesDeMapeamento, 2);
+  assert.equal(chamadas, 2);
+  assert.equal((await repo.listarClientes())[0]!.buscaSemResultado ?? null, null);
+});
+
+test('decidir o modo não grava por cima de pedido publicado no meio da decisão', async () => {
+  // Sintoma possível: "retirada" lida com o pedido pronto e gravada depois da
+  // publicação deixava a rota com uma parada de um pedido que diz retirada.
+  const repo = new RepositorioMemoria();
+  await comClienteMapeado(repo, xml);
+  await importarXmls([{ nome: 'a.xml', conteudo: xml }], repo);
+  const id = (await repo.listarPedidos())[0]!.id;
+  assert.equal((await repo.obterPedido(id))!.status, 'pronto_para_rota');
+
+  const obter = repo.obterPedido.bind(repo);
+  repo.obterPedido = async (pid) => {
+    const lido = await obter(pid);
+    // A publicação confirma logo depois desta leitura.
+    if (lido) await repo.salvarPedido(pid, { ...lido, status: 'em_rota', rotaId: '2026-10-29_abcdef12' });
+    return lido;
+  };
+  const r = await decidirModoEntrega(repo, id, 'retirada');
+
+  assert.equal(r.ok, false);
+  assert.equal(r.ok ? 0 : r.status, 409);
+  assert.equal((await obter(id))!.status, 'em_rota');
+});
+
+test('decidir o modo não recria o pedido apagado (cancelado no ERP) no meio da decisão', async () => {
+  const repo = new RepositorioMemoria();
+  await comClienteMapeado(repo, xml);
+  await importarXmls([{ nome: 'a.xml', conteudo: comRetirada(xml) }], repo);
+  const id = (await repo.listarPedidos())[0]!.id;
+
+  const obter = repo.obterPedido.bind(repo);
+  repo.obterPedido = async (pid) => {
+    const lido = await obter(pid);
+    if (lido) await repo.apagarPedido(pid);
+    return lido;
+  };
+  const r = await decidirModoEntrega(repo, id, 'rota');
+
+  assert.equal(r.ok, false);
+  assert.equal(await obter(id), null);
+});
+
+test('responder FISCAL depois de a mudança de cadastro já ter sido respondida não reabre a pergunta 8.3', async () => {
+  // Sintoma: o cartão da mudança de cadastro voltava na aba Decisões depois de
+  // respondido (o `enderecoAnterior` fica no pedido), e um "remapear" ali
+  // apagava pin, trilha, foto e observações que o Admin tinha mantido.
+  const repo = new RepositorioMemoria();
+  await comClienteExistente(repo);
+  const comEntrega = xmlOutraChave().replace('</dest>', XML_ENTREGA_DIVERGENTE);
+  await importarXmls(
+    [
+      { nome: 'a.xml', conteudo: xml },
+      { nome: 'b.xml', conteudo: comEntrega },
+    ],
+    repo,
+    geoOk,
+  );
+  const pedidos = await repo.listarPedidos();
+  const soCadastro = pedidos.find((p) => !p.enderecoEntrega)!;
+  const comAsDuas = pedidos.find((p) => p.enderecoEntrega)!;
+  assert.ok(comAsDuas.enderecoAnterior);
+
+  // A pergunta do cadastro é respondida pelo outro pedido do mesmo cliente.
+  const manter = await decidirMudancaEndereco(repo, soCadastro.id, 'manter');
+  assert.ok(manter.ok);
+
+  const r = await decidirEnderecoEntrega(repo, comAsDuas.id, 'fiscal');
+  assert.ok(r.ok);
+  assert.equal(r.status, 'pronto_para_rota');
+  const remapear = await decidirMudancaEndereco(repo, comAsDuas.id, 'remapear');
+  assert.equal(remapear.ok, false, 'a pergunta já respondida não pode voltar');
+  assert.ok((await repo.listarClientes())[0]!.coordenada, 'o pin mantido continua');
 });

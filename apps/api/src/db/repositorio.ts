@@ -27,6 +27,13 @@ export interface Repositorio {
   obterPedido(chaveAcesso: string): Promise<Pedido | null>;
   salvarPedido(chaveAcesso: string, pedido: Pedido): Promise<void>;
   apagarPedido(chaveAcesso: string): Promise<void>;
+  /**
+   * Apaga SÓ se `condicao` ainda vale para o pedido relido, numa transação;
+   * devolve se apagou (inexistente conta como apagado). O apagar cego por cima
+   * de uma publicação que confirmou no meio deixava a rota nova com uma parada
+   * sem pedido — a confirmação falharia em campo.
+   */
+  apagarPedidoSe(chaveAcesso: string, condicao: (pedido: Pedido) => boolean): Promise<boolean>;
   listarClientes(): Promise<Array<{ id: string } & Cliente>>;
   listarPedidos(): Promise<Array<{ id: string } & Pedido>>;
   obterCds(): Promise<Record<string, CentroDistribuicao>>;
@@ -108,6 +115,13 @@ export interface Repositorio {
   /** Pedidos num status — consulta filtrada, para não ler a coleção inteira a
    * cada lote da busca de endereço (eram ~600 leituras por lote). */
   pedidosComStatus(status: StatusPedido): Promise<Array<{ id: string } & Pedido>>;
+  /** Pedidos de UM cliente — consulta filtrada: o "refazer ponto" e a decisão
+   * de endereço liam a coleção inteira para um cliente só (3000 leituras num
+   * clique, medido com 3000 pedidos). */
+  pedidosDoCliente(clienteId: string): Promise<Array<{ id: string } & Pedido>>;
+  /** Clientes com mudança de endereço aguardando decisão (seção 8.3) —
+   * consulta filtrada; são poucos. */
+  clientesComEnderecoEmRevisao(): Promise<Array<{ id: string } & Cliente>>;
   /** Quantos pedidos num status — contagem no banco, sem trazer os documentos:
    * o painel pergunta isto a cada minuto para o aviso da aba Decisões. */
   contarPedidosComStatus(status: StatusPedido): Promise<number>;
@@ -346,6 +360,15 @@ export class RepositorioMemoria implements Repositorio {
     this.pedidos.delete(chaveAcesso);
   }
 
+  async apagarPedidoSe(chaveAcesso: string, condicao: (pedido: Pedido) => boolean): Promise<boolean> {
+    return this.exclusivo(async () => {
+      const pedido = this.pedidos.get(chaveAcesso);
+      if (pedido && !condicao(pedido)) return false;
+      this.pedidos.delete(chaveAcesso);
+      return true;
+    });
+  }
+
   async listarClientes(): Promise<Array<{ id: string } & Cliente>> {
     return [...this.clientes].map(([id, c]) => ({ id, ...c }));
   }
@@ -354,6 +377,7 @@ export class RepositorioMemoria implements Repositorio {
     // A CHAVE manda: `{ ...p, id }` e não `{ id, ...p }` — um documento que
     // carregasse um campo `id` sobrescreveria a chave e a listagem devolveria
     // o id errado, que é dificílimo de perceber depois.
+    this.leiturasDaColecaoDePedidos += 1;
     return [...this.pedidos].map(([id, p]) => ({ ...p, id }));
   }
 
@@ -480,6 +504,18 @@ export class RepositorioMemoria implements Repositorio {
 
   async pedidosComStatus(status: StatusPedido): Promise<Array<{ id: string } & Pedido>> {
     return [...this.pedidos].filter(([, p]) => p.status === status).map(([id, p]) => ({ ...p, id }));
+  }
+
+  /** Quantas vezes alguém leu a coleção inteira — os testes conferem que o
+   * caminho de UM cliente não passa por aqui. */
+  leiturasDaColecaoDePedidos = 0;
+
+  async pedidosDoCliente(clienteId: string): Promise<Array<{ id: string } & Pedido>> {
+    return [...this.pedidos].filter(([, p]) => p.clienteId === clienteId).map(([id, p]) => ({ ...p, id }));
+  }
+
+  async clientesComEnderecoEmRevisao(): Promise<Array<{ id: string } & Cliente>> {
+    return [...this.clientes].filter(([, c]) => c.enderecoEmRevisao).map(([id, c]) => ({ ...c, id }));
   }
 
   async contarPedidosComStatus(status: StatusPedido): Promise<number> {
@@ -682,7 +718,9 @@ export class RepositorioMemoria implements Repositorio {
   }
 
   async contarEntregasDaRota(rotaId: string): Promise<number> {
-    return new Set(this.entregas.filter((e) => e.rotaId === rotaId).map((e) => e.pedidoId)).size;
+    // Documentos, não pedidos distintos — como o `count()` do Firestore. A
+    // conta por pedido escondia dos testes o registro duplicado.
+    return this.entregas.filter((e) => e.rotaId === rotaId).length;
   }
 
   async aplicarProcessamentoDeTrilha(dados: {

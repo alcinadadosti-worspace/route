@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { telefoneLegivel, type Cliente, type ExcecaoRota, type ParadaRota, type Rota } from '@rota/shared';
-import { comObservacao, duracaoLegivel, montarRoteiro, observacaoAoBaixar } from './roteiro.js';
+import { comObservacao, duracaoLegivel, montarRoteiro, municipioDoEndereco, observacaoAoBaixar } from './roteiro.js';
 import { textoParaPdf } from './roteiroPdf.js';
 
 test('texto do PDF: quebra de linha vira espaço, e o que o Latin-1 não tem é trocado ou some', () => {
@@ -176,4 +176,23 @@ test('rota com observação: troca ou tira o campo, o resto fica', () => {
   assert.equal(comObservacao(r, 'nova').observacao, 'nova');
   assert.equal('observacao' in comObservacao(r, null), false);
   assert.equal(comObservacao(r, null).motoristaId, 'm1');
+});
+
+test('município do endereço da parada: o lugar depois do último travessão', () => {
+  assert.equal(municipioDoEndereco('RUA A, 12 — CENTRO, PIAÇABUÇU/AL'), 'PIAÇABUÇU');
+  assert.equal(municipioDoEndereco('SÍTIO BOA VISTA — PENEDO/AL'), 'PENEDO');
+  // Sem bairro e com número: o regex antigo devolvia "12 — PENEDO".
+  assert.equal(municipioDoEndereco('RUA X, 12 — PENEDO/AL'), 'PENEDO');
+  assert.equal(municipioDoEndereco('RUA X, 12'), null);
+  assert.equal(municipioDoEndereco(''), null);
+});
+
+test('roteiro: entrega em local diverso dá o título pela cidade da PARADA, não do cadastro', () => {
+  // Cadastro em Penedo, entrega escolhida em Piaçabuçu (aba Decisões).
+  const base = rota();
+  base.paradas = [parada('a', 30, 40, { endereco: 'SÍTIO X — ZONA RURAL, PIAÇABUÇU/AL' })];
+  delete base.excecoes;
+  const r = montarRoteiro('x', base, { ...CONTEXTO, clientes: { 'c-a': cliente('Penedo') } });
+  assert.equal(r.titulo, 'Rota de 16/10/2026 — PIAÇABUÇU');
+  assert.equal(r.arquivo, 'rota-2026-10-16-piacabucu.pdf');
 });

@@ -116,7 +116,7 @@ export function mensagemDeRota(
   parametros: ParametrosAviso,
 ): string {
   const janela = formatarJanela(agora, janelaDeChegada(etaMin, paradasAntes, parametros));
-  return parametros.textoRota.replaceAll('{janela}', janela);
+  return parametros.textoRota.replaceAll('{janela}', literal(janela));
 }
 
 /** `minutosRestantes` nulo quando não há estimativa de estrada (sem sinal). */
@@ -130,7 +130,7 @@ export function mensagemDeChegada(
   const minutos = minutosRestantes == null ? null : Math.round(minutosRestantes);
   const quando =
     minutos == null ? 'em instantes' : minutos <= 1 ? 'agora' : `em uns ${minutos} minutos`;
-  return parametros.textoChegando.replaceAll('{quando}', quando);
+  return parametros.textoChegando.replaceAll('{quando}', literal(quando));
 }
 
 /** O que o recibo diz da nota — tudo opcional, porque rota antiga não carrega. */
@@ -222,10 +222,21 @@ export function mensagemDeRecibo(
         : '';
 
   return parametros.textoRecibo
-    .replaceAll('{hora}', hora(confirmadaEm))
-    .replaceAll('{quem}', nome ? `, recebida por ${nome}` : '')
-    .replaceAll('{referencia}', blocoReferencia)
-    .replaceAll('{itens}', blocoItens);
+    .replaceAll('{hora}', literal(hora(confirmadaEm)))
+    .replaceAll('{quem}', literal(nome ? `, recebida por ${nome}` : ''))
+    .replaceAll('{referencia}', literal(blocoReferencia))
+    .replaceAll('{itens}', literal(blocoItens));
+}
+
+/**
+ * Substituição LITERAL para o `replaceAll`. Com o valor passado como string, o
+ * JavaScript interpreta `$&`, `$'`, `` $` `` e `$$` dentro dele — e o valor aqui
+ * vem do nome digitado na porta e da descrição do item da nota. Sintoma: "Zé do
+ * $& bar" virava "recebida por Zé do {quem} bar" no WhatsApp do cliente. Uma
+ * função como substituto não tem padrão nenhum: o texto sai como veio.
+ */
+function literal(valor: string): () => string {
+  return () => valor;
 }
 
 function arredondar(data: Date, direcao: 'baixo' | 'cima'): Date {

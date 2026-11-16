@@ -1,7 +1,7 @@
 rules_version = '2';
 
-// Storage guarda somente as fotos de referência do local (RF-21): qualquer
-// usuário logado vê (motorista precisa em campo), qualquer logado envia —
+// Storage guarda somente as fotos de referência do local (RF-21): o escritório
+// e o motorista que atende o cliente veem (ele precisa em campo) e enviam —
 // só imagem, até 5 MB, no caminho do cliente. Todo o resto é negado;
 // os XMLs originais de NF-e (seção 13) entram depois com regra própria
 // restrita a admin.
@@ -14,11 +14,30 @@ service firebase.storage {
       return request.auth != null
         && request.auth.token.get('papel', '') in ['admin', 'operador', 'motorista'];
     }
+    function escritorio() {
+      return request.auth != null
+        && request.auth.token.get('papel', '') in ['admin', 'operador'];
+    }
+    // O motorista só mexe na foto de quem ele atende — o mesmo `visivelPara`
+    // que as rules do Firestore exigem para ler o cliente (a API grava na
+    // publicação da rota). O id é o código Pessoa, numérico e enumerável: com
+    // `papelConhecido()` só, um motorista baixava a fachada de todos os
+    // clientes tentando ids em série, ou trocava a foto de qualquer casa para
+    // todos os motoristas. Cliente inexistente: o get falha e nega.
+    // PUBLICAR exige que o agente de serviço do Storage tenha o papel
+    // "Firebase Rules Firestore Service Agent" no projeto (o console e o
+    // `firebase deploy` concedem sozinhos; o publicar-rules não). Sem ele, o
+    // get falha em produção e o motorista perde TODAS as fotos.
+    function motoristaAtende(clienteId) {
+      return request.auth != null
+        && request.auth.token.get('papel', '') == 'motorista'
+        && request.auth.uid in firestore.get(/databases/(default)/documents/clientes/$(clienteId)).data.get('visivelPara', {});
+    }
     // Nome fixo: uma foto de referência por cliente, sem espaço para lixo
     // acumulando em nomes arbitrários.
     match /clientes/{clienteId}/referencia.jpg {
-      allow read: if papelConhecido();
-      allow write: if papelConhecido()
+      allow read: if escritorio() || motoristaAtende(clienteId);
+      allow write: if (escritorio() || motoristaAtende(clienteId))
         && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
     }

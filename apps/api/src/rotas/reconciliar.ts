@@ -1,6 +1,34 @@
-import type { Entrega, Pedido, Rota } from '@rota/shared';
+import type { Entrega, ParadaRota, Pedido, Rota } from '@rota/shared';
 import { FORMATO_ROTA_ID } from './comum.js';
 import type { Repositorio } from '../db/repositorio.js';
+
+const resolvida = (p: Pick<ParadaRota, 'status'>) => p.status === 'entregue' || p.status === 'insucesso';
+
+/**
+ * O acompanhamento (a cada 20 s) pergunta se a rota tem confirmação do app
+ * que não entrou nas paradas. Devolve uma assinatura do estado quando há
+ * sinal, null quando não há; quem chama guarda a assinatura em que a última
+ * reconciliação não achou nada e não repete enquanto ela não mudar.
+ *
+ * O sinal antigo (registros > paradas resolvidas) errava nos dois sentidos:
+ * - registro duplicado (confirmação recusada, o motorista confirma de novo)
+ *   ou de parada já apagada deixava o sinal ligado PARA SEMPRE — cada volta,
+ *   em cada aba aberta, relia todas as entregas da rota sem gravar nada;
+ * - parada com baixa no painel conta como resolvida mas não tem registro, e
+ *   escondia a confirmação perdida de outra parada.
+ */
+export async function sinalDeConfirmacaoPerdida(
+  paradas: Array<Pick<ParadaRota, 'status' | 'baixaNoPainel'>>,
+  contarEntregas: () => Promise<number>,
+): Promise<string | null> {
+  // A reconciliação só mexe em parada em rota: sem nenhuma, nem conta.
+  if (!paradas.some((p) => p.status === 'em_rota')) return null;
+  const peloApp = paradas.filter((p) => resolvida(p) && !p.baixaNoPainel).length;
+  const registros = await contarEntregas();
+  if (registros <= peloApp) return null;
+  // Uma parada que volta a "em rota" muda a assinatura e reabre a conferência.
+  return `${registros}/${paradas.filter(resolvida).length}`;
+}
 
 /**
  * Aplica à rota as confirmações que o app registrou em `entregas` mas que não

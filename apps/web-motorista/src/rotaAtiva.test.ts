@@ -1,7 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Rota } from '@rota/shared';
-import { escolherRotaAtiva, paradasPorResolver, separarRotas } from './rotaAtiva.js';
+import {
+  AVISO_ROTA_FECHADA,
+  escolherRotaAtiva,
+  paradasPorResolver,
+  rotaAceitaConfirmacao,
+  separarRotas,
+} from './rotaAtiva.js';
 
 function rota(
   id: string,
@@ -115,4 +121,12 @@ test('sem rota aberta, a escolha automática é uma FECHADA — quem chama tem d
   // abaixo deixaria de compilar.
   assert.equal(abertas.length, 0, 'e ela NÃO pertence à aba de abertas');
   assert.equal(abertas.some((r) => r.id === escolhida!.id), false);
+});
+
+test('rota FECHADA não aceita confirmação — confirmar a reabriria sozinha', () => {
+  assert.equal(rotaAceitaConfirmacao(rota('r1', '2026-07-30', 'concluida', null)), false);
+  assert.equal(rotaAceitaConfirmacao(rota('r1', '2026-07-30', 'em_execucao', null)), true);
+  assert.equal(rotaAceitaConfirmacao(rota('r1', '2026-07-30', 'publicada', null)), true);
+  // O aviso diz o que fazer, não só "não".
+  assert.match(AVISO_ROTA_FECHADA, /Reabrir rota/);
 });

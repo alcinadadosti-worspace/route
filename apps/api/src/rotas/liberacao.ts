@@ -79,7 +79,7 @@ export async function alterarLiberacao(
           )
         : devolverParaForaDaMontagem(pedido);
     if (!r.ok) {
-      recusados.push({ id, motivo: `Pedido ${pedido.numeroNota} ${r.motivo}` });
+      recusados.push({ id, motivo: `Nota ${pedido.numeroNota} ${r.motivo}` });
       continue;
     }
     if (r.pontoDoCliente) {
@@ -103,7 +103,7 @@ export async function alterarLiberacao(
     if (conflitos.has(a.id)) {
       recusados.push({
         id: a.id,
-        motivo: `Pedido ${a.dados.numeroNota} mudou enquanto era gravado (publicado, apagado ou alterado noutra tela) — atualize`,
+        motivo: `Nota ${a.dados.numeroNota} mudou enquanto era gravado (publicado, apagado ou alterado noutra tela) — atualize`,
       });
     } else {
       alterados.push({ id: a.id, status: a.dados.status });

@@ -17,6 +17,7 @@ import type {
 } from '@rota/shared';
 import { auth } from './firebase';
 import { comecarAtividade } from './atividade';
+import type { RespostaDoLote } from './localizacao';
 
 const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
 
@@ -233,13 +234,7 @@ export async function contarEnderecosALocalizar(): Promise<{ restantes: number }
   return lerResposta(await apiFetch(`${BASE}/api/geocodificacoes`));
 }
 
-export async function localizarEnderecos(pular = 0): Promise<{
-  restantes: number;
-  processados: number;
-  geocodificados: number;
-  aproximados: number;
-  semResultado: number;
-}> {
+export async function localizarEnderecos(pular = 0): Promise<RespostaDoLote> {
   return post(`${BASE}/api/geocodificacoes`, { pular });
 }
 

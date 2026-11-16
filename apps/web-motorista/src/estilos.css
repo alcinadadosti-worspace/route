@@ -1012,6 +1012,30 @@
   color: var(--ambar);
 }
 
+/* Aviso que fica até o motorista dispensar: some sozinho só quando o problema
+   se resolveu de fato (ver falhaSync.ts). */
+.aviso-dispensavel p {
+  margin: 0 0 8px;
+}
+
+.aviso-dispensavel button {
+  min-height: var(--alvo-toque);
+  padding: 0 18px;
+  border-color: var(--ambar);
+  color: var(--ambar);
+}
+
+/* Fila offline caiu para a memória (cacheOffline.ts). Discreta de propósito:
+   informa, não bloqueia — com rede, nada se perde. */
+.faixa-cache-memoria {
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--texto-2);
+  border-left: 3px solid var(--ambar);
+  padding: 6px 10px;
+  margin-bottom: 10px;
+}
+
 /* Abas de rota: abertas (o trabalho) e fechadas (o histórico). */
 .abas-rota {
   display: flex;

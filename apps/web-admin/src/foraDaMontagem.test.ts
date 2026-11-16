@@ -78,3 +78,13 @@ test('liberados: só o que ainda dá para desfazer, com a origem de antes', () =
   assert.deepEqual(ids(r), ['103'], 'o tipo não filtra a vista de liberados; o em_rota não entra');
   assert.equal(r.linhas[0]!.origem, 'retirada');
 });
+
+test('pedido sem cidade: a opção "—" filtra só ele, e não vale "todas as cidades"', () => {
+  // A chave de "—" era '' — o mesmo valor de "Todas as cidades".
+  const clientes = { ...CLIENTES, d: cliente('SEM CIDADE', '') };
+  const pedidos = [...PEDIDOS, pedido('106', 'retirada', 'd', '2026-10-11T00:00:00-03:00')];
+  const r = listarForaDaMontagem(pedidos, clientes, TODOS);
+  const semCidade = r.cidades.find((c) => c.nome === '—')!;
+  assert.notEqual(semCidade.chave, '');
+  assert.deepEqual(ids(listarForaDaMontagem(pedidos, clientes, { ...TODOS, cidade: semCidade.chave })), ['106']);
+});

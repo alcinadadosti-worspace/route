@@ -20,8 +20,11 @@ export interface ResultadoRoute {
   distanciaKm: number;
   duracaoMin: number;
   /** Uma perna por trecho entre pontos consecutivos, na ordem dada. Duração em
-   * SEGUNDOS crus: quem acumula ETA soma segundos e arredonda uma vez por parada. */
-  pernas: Array<{ distanciaKm: number; duracaoSeg: number }>;
+   * SEGUNDOS e distância em METROS crus: quem acumula (ETA, km desde o CD)
+   * soma os crus e arredonda uma vez por parada. Somar o km já arredondado
+   * errava: 40 pernas de 140 m davam 4,0 km na última parada de uma rota de
+   * 5,6 km. */
+  pernas: Array<{ distanciaKm: number; distanciaM: number; duracaoSeg: number }>;
 }
 
 export interface ResultadoMatch {
@@ -158,6 +161,7 @@ export function criarClienteOsrm(
         duracaoMin: Math.round(rota.duration / 60),
         pernas: (rota.legs ?? []).map((l: any) => ({
           distanciaKm: Math.round((l.distance / 1000) * 10) / 10,
+          distanciaM: Number(l.distance),
           duracaoSeg: Number(l.duration),
         })),
       };

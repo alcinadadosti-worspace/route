@@ -12,6 +12,13 @@ import './estilos.css';
 import { App } from './App';
 import { LimiteDeErro } from './LimiteDeErro';
 
+// Armazenamento PERSISTENTE: sem pedir, a origem fica "best-effort", e com o
+// aparelho sem espaço o navegador pode despejar tudo de uma vez — a fila
+// offline do Firestore (confirmações ainda não sincronizadas), as filas de
+// fotos e o mapa. No PWA instalado o Chrome costuma conceder sem perguntar;
+// negado, fica como era. Melhor esforço, sem bloquear nada.
+void navigator.storage?.persist?.().catch(() => false);
+
 // Última linha de defesa. Sem isto, qualquer exceção não tratada desmonta a
 // árvore e o motorista fica com a tela PRETA na porta do cliente, sem saber se
 // o que ele confirmou foi salvo (foi: a fila offline do Firestore já guardou).

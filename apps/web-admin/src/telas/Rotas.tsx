@@ -17,7 +17,6 @@ import {
   haQuantoTempo,
   posicaoEstaVelha,
   type CentroDistribuicao,
-  type GrupoSugerido,
   type PosicaoMotorista,
   type Cliente,
   type Entrega,
@@ -27,7 +26,6 @@ import {
   type Usuario,
 } from '@rota/shared';
 import {
-  agruparPorRegiao,
   apagarPedido,
   apagarRota,
   darBaixa,
@@ -48,7 +46,10 @@ import { LimiteDeErro } from '../LimiteDeErro';
 import { FotoReferencia } from '../FotoReferencia';
 import { comObservacao, montarRoteiro, observacaoAoBaixar } from '../roteiro';
 import { baixarPdfRoteiro, preCarregarPdf } from '../roteiroPdf';
-import { alternarGrupo, estadoDoGrupo } from '../selecaoCidades';
+import { alternarGrupo, estadoDoGrupo, gruposNoPainel } from '../selecaoCidades';
+import { avisoDasMarcasTiradas, podarMarcasBaixa } from '../marcasBaixa';
+import { criarOrdemDasLeituras } from '../ordemDasLeituras';
+import { diaDoInstante, numeroPtBr } from '../formatos';
 import { ForaDaMontagem } from './ForaDaMontagem';
 import { CampoBusca } from '../CampoBusca';
 import { casaBusca, ondeEstaOPedido } from '../buscaPedido';
@@ -147,6 +148,18 @@ export function Rotas() {
     // registraria pedidos que não são dela (a API recusaria, mas confunde).
     setMarcasBaixa({});
     setErroBaixa(null);
+  }, [rotaAberta]);
+
+  /** Falha ao buscar as confirmações da rota aberta. Engolida, ela deixava
+   * motivo do insucesso, hora e comprovante simplesmente ausentes — igual a
+   * "não há registro" —, e quem atendia o cliente não sabia que faltava algo. */
+  const [erroEntregas, setErroEntregas] = useState<string | null>(null);
+  /** Muda a cada "tentar de novo" das confirmações: refaz só a busca, sem
+   * zerar as marcas de baixa (que o efeito acima zera ao trocar de rota). */
+  const [tentativaEntregas, setTentativaEntregas] = useState(0);
+
+  useEffect(() => {
+    setErroEntregas(null);
     if (!rotaAberta) {
       setEntregasDaRota({});
       return;
@@ -165,16 +178,36 @@ export function Rotas() {
         }
         setEntregasDaRota(porPedido);
       })
-      .catch(() => ativo && setEntregasDaRota({}))
+      .catch((e) => {
+        if (!ativo) return;
+        setEntregasDaRota({});
+        setErroEntregas(e instanceof Error ? e.message : 'Falha ao buscar as confirmações');
+      })
       .finally(() => ativo && setCarregandoEntregas(false));
     return () => {
       ativo = false;
     };
-  }, [rotaAberta]);
+  }, [rotaAberta, tentativaEntregas]);
+
+  /** A tela já recebeu os dados uma vez. Antes disso, o vazio não é verdade:
+   * com a API acordando (até 1 min) ela dizia "Nenhuma rota publicada ainda" e
+   * "Nenhum pedido pronto para rota" — e o operador ia embora achando isso. */
+  const [carregado, setCarregado] = useState(false);
+  /** Qual resposta de leitura entra na tela — a mais nova que deu certo (ver
+   * `criarOrdemDasLeituras`). */
+  const [leituras] = useState(criarOrdemDasLeituras);
+  /**
+   * Falha da LEITURA da tela, à parte do `erro` de otimizar e publicar. No
+   * mesmo estado, o "Failed to fetch" da primeira carga ficava embaixo do
+   * OTIMIZAR depois de o "Atualizar" já ter dado certo — nada o limpava.
+   */
+  const [erroCarga, setErroCarga] = useState<string | null>(null);
 
   function carregar() {
+    const vez = leituras.sair();
     Promise.all([listarPedidos(), listarCds(), listarUsuarios(), listarRotas(), listarClientes()])
       .then(([ps, c, us, rs, cls]) => {
+        if (!leituras.aplicar(vez)) return;
         setPedidos(ps);
         setClientes(Object.fromEntries(cls.map((cl) => [cl.id, cl])));
         setCds(c);
@@ -184,8 +217,12 @@ export function Rotas() {
         setUsuarios(us);
         setMotoristaId((atual) => atual || motoristasParaRota(us)[0]?.id || '');
         setRotas(rs);
+        setCarregado(true);
+        setErroCarga(null);
       })
-      .catch((e) => setErro(e instanceof Error ? e.message : 'Falha ao carregar'));
+      .catch((e) => {
+        if (leituras.erroVale(vez)) setErroCarga(e instanceof Error ? e.message : 'Falha ao carregar');
+      });
   }
 
   useEffect(carregar, []);
@@ -194,16 +231,6 @@ export function Rotas() {
   // aberto falhava no "Publicar e baixar PDF" — com a rota já publicada.
   useEffect(preCarregarPdf, []);
 
-  /**
-   * Recarrega a tela E a sugestão de cidades. A sugestão é de quando foi
-   * pedida: depois de uma baixa com "não entregue", o pedido que voltou não
-   * contava no cartão da cidade — o clique não o selecionava e o cartão
-   * dizia ✓ completo. Vale para desfazer rota, apagar e liberar também.
-   */
-  function recarregarTudo() {
-    carregar();
-    if (gruposRef.current !== null) void sugerirGruposRef.current();
-  }
 
   const nomeDoUsuario = (id: string) => usuarios.find((u) => u.id === id)?.nome ?? id.slice(0, 8);
 
@@ -376,53 +403,15 @@ export function Rotas() {
     };
   }, [temRotaAberta]);
 
-  /** Sugestão de regiões (null = ainda não pedida nesta sessão da tela). */
-  const [grupos, setGrupos] = useState<GrupoSugerido[] | null>(null);
-  const gruposRef = useRef(grupos);
-  gruposRef.current = grupos;
-  const [carregandoGrupos, setCarregandoGrupos] = useState(false);
-  const [erroGrupos, setErroGrupos] = useState<string | null>(null);
-  /** CD para o qual a sugestão foi feita — ela só traz os pedidos dele. */
-  const [cdDosGrupos, setCdDosGrupos] = useState<string | null>(null);
-  /** Só a resposta do pedido MAIS NOVO vale: trocar de CD com um agrupamento
-   * ainda a caminho mostraria as cidades do CD anterior. */
-  const ultimoAgrupamento = useRef(0);
-  /** O CD de AGORA, para conferir a resposta que chega: se ele mudou durante
-   * a primeira busca (nada na tela ainda), ninguém mais pediria de novo. */
-  const cdAtual = useRef(cdId);
-  cdAtual.current = cdId;
-  /** A sugestão é de quando foi pedida: cidade que saiu inteira numa rota some
-   * dela, e quando somem todas a tela precisa dizer isso, não ficar em branco. */
-  const algumaCidadeAberta =
-    grupos?.some((g) => estadoDoGrupo(g.ids, idsProntos, selecionados).vivos.length > 0) ?? false;
-
-  const sugerirGruposRef = useRef<() => Promise<void>>(async () => undefined);
-  sugerirGruposRef.current = sugerirGrupos;
-  async function sugerirGrupos() {
-    const vez = ++ultimoAgrupamento.current;
-    setCarregandoGrupos(true);
-    setErroGrupos(null);
-    try {
-      // Passa o CD quando já se sabe qual é: assim a sugestão sai ordenada pela
-      // distância dele e não mistura pedidos do outro galpão — que a montagem
-      // barraria depois, e sugerir seria oferecer o erro.
-      const cd = cdAtual.current || null;
-      const r = await agruparPorRegiao(cd ?? undefined);
-      if (vez !== ultimoAgrupamento.current) return;
-      if ((cdAtual.current || null) !== cd) {
-        void sugerirGrupos();
-        return;
-      }
-      setGrupos(r.grupos);
-      setCdDosGrupos(cd);
-    } catch (e) {
-      if (vez === ultimoAgrupamento.current) {
-        setErroGrupos(e instanceof Error ? e.message : 'Falha ao agrupar');
-      }
-    } finally {
-      if (vez === ultimoAgrupamento.current) setCarregandoGrupos(false);
-    }
-  }
+  /** O operador pediu as cidades (o botão "agrupar por cidade"). Elas são
+   * calculadas no painel com o que a tela já leu — ver `gruposNoPainel`. */
+  const [mostrarCidades, setMostrarCidades] = useState(false);
+  /** A sugestão é de UM CD: o da partida de agora. */
+  const cdDosGrupos = cdId || null;
+  const grupos = useMemo(
+    () => (mostrarCidades ? gruposNoPainel(pedidos, clientes, cds, cdDosGrupos) : null),
+    [mostrarCidades, pedidos, clientes, cds, cdDosGrupos],
+  );
 
   /** Quantos pedidos prontos cada CD tem — o seletor do agrupamento mostra. */
   const prontosPorCd = useMemo(() => {
@@ -444,13 +433,6 @@ export function Rotas() {
       setCdId(comProntos[0]!);
     }
   }, [prontosPorCd, selecionados.size, cdId]);
-
-  // A sugestão na tela é de UM CD: mudou a partida (pelo seletor, ou marcando
-  // um pedido do outro galpão), as cidades mostradas seriam do CD errado.
-  useEffect(() => {
-    if (grupos !== null && cdDosGrupos !== (cdId || null)) void sugerirGrupos();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cdId]);
 
   /** Busca da montagem (lupa): filtra a lista de prontos por nº do pedido,
    * nota ou cliente — e, para o que NÃO está pronto, diz onde está. */
@@ -652,7 +634,7 @@ export function Rotas() {
           `Rota ${r.id} desfeita. Os ${total} pedido(s) dela voltaram para a lista de ` +
           'Montagem de rota, disponíveis para montar outra.',
       });
-      recarregarTudo();
+      carregar();
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Falha ao desfazer a rota');
     } finally {
@@ -683,7 +665,7 @@ export function Rotas() {
     setTrabalhando(p.id);
     try {
       await apagarPedido(p.id);
-      recarregarTudo();
+      carregar();
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Falha ao apagar');
     } finally {
@@ -724,7 +706,7 @@ export function Rotas() {
     } else {
       setAviso({ onde: 'montagem', texto: `${alvos.length} pedido(s) apagado(s) da montagem.` });
     }
-    recarregarTudo();
+    carregar();
   }
 
   function alternarExcecao(id: string) {
@@ -797,8 +779,30 @@ export function Rotas() {
     });
   }
 
+  // Marca de parada que deixou de estar em rota (o app confirmou, ou ela saiu
+  // da rota) sai sozinha — e o Admin fica sabendo. Ver `podarMarcasBaixa`.
+  const rotaDasMarcas = useRef(rotaAberta);
+  useEffect(() => {
+    // Trocou de rota: o efeito lá de cima zera as marcas, e as que este desenho
+    // ainda vê são da rota ANTERIOR — podá-las contra a nova acenderia um aviso
+    // falso de "a marca saiu".
+    if (rotaDasMarcas.current !== rotaAberta) {
+      rotaDasMarcas.current = rotaAberta;
+      return;
+    }
+    const { marcas, tiradas } = podarMarcasBaixa(marcasBaixa, rotas.find((r) => r.id === rotaAberta));
+    if (tiradas.length === 0) return;
+    setMarcasBaixa(marcas);
+    setErroBaixa(avisoDasMarcasTiradas(tiradas));
+  }, [rotas, rotaAberta, marcasBaixa]);
+
   async function registrarBaixa(r: { id: string } & Rota) {
-    const baixas = Object.entries(marcasBaixa).map(([pedidoId, resultado]) => ({ pedidoId, resultado }));
+    // A poda de novo aqui: a fusão de 20 s pode ter chegado entre o último
+    // desenho e o clique.
+    const baixas = Object.entries(podarMarcasBaixa(marcasBaixa, r).marcas).map(([pedidoId, resultado]) => ({
+      pedidoId,
+      resultado,
+    }));
     if (baixas.length === 0) return;
     const naoEntregues = baixas.filter((b) => b.resultado === 'nao_entregue').length;
     if (
@@ -827,7 +831,7 @@ export function Rotas() {
             : '.'),
       });
       // Os devolvidos reaparecem na montagem: recarregar a lista de pedidos.
-      recarregarTudo();
+      carregar();
     } catch (e) {
       setErroBaixa(e instanceof Error ? e.message : 'Falha ao registrar a baixa');
     } finally {
@@ -958,7 +962,14 @@ export function Rotas() {
             {' '}— o que está na tela pode estar desatualizado. Não é sinal do motorista.
           </div>
         )}
-        {rotas.length === 0 && <div className="vazio">Nenhuma rota publicada ainda.</div>}
+        {erroCarga && (
+          <div className="erro">
+            Não foi possível carregar {carregado ? 'a versão mais nova' : 'as rotas e os pedidos'} ({erroCarga.replace(/\.$/, '')})
+            {carregado ? ' — o que está na tela é da leitura anterior.' : '.'} Clique em Atualizar.
+          </div>
+        )}
+        {!carregado && !erroCarga && <div className="vazio">Carregando as rotas e os pedidos…</div>}
+        {carregado && rotas.length === 0 && <div className="vazio">Nenhuma rota publicada ainda.</div>}
         {rotas.length > 0 && (
           <table>
             <thead>
@@ -1007,7 +1018,7 @@ export function Rotas() {
                         {avisados}/{r.paradas.length}
                       </td>
                       <td className="mono">{insucessos || '—'}</td>
-                      <td className="mono">{r.distanciaTotalKm}</td>
+                      <td className="mono">{numeroPtBr(r.distanciaTotalKm)}</td>
                       <td>
                         <span className={`chip ${s.classe}`}>{s.texto}</span>
                         {(r.removidos?.length ?? 0) > 0 && (
@@ -1062,7 +1073,7 @@ export function Rotas() {
                               ⚠ {x.numero ? `Parada ${x.numero.startsWith('E') ? x.numero : x.numero.padStart(2, '0')} · ` : ''}
                               <strong>{x.nome}</strong>
                               {x.numeroNota ? ` (nota ${x.numeroNota})` : ''} saiu desta rota em{' '}
-                              {formatarDia(x.em.slice(0, 10))} — {x.motivo}. Se o PDF já foi impresso, avise o
+                              {diaDoInstante(x.em)} — {x.motivo}. Se o PDF já foi impresso, avise o
                               motorista para NÃO entregar.
                             </div>
                           ))}
@@ -1093,6 +1104,19 @@ export function Rotas() {
                           {/* Parada a parada com o aviso ao cliente: diante de um
                               "ausente", saber se ele tinha sido avisado é o que
                               separa aprendizado de reclamação (seção 11.8). */}
+                          {erroEntregas && (
+                            <div className="alerta">
+                              Não deu para buscar as confirmações desta rota ({erroEntregas.replace(/\.$/, '')}) —
+                              motivo do insucesso, hora e comprovante não aparecem abaixo até buscar de novo.{' '}
+                              <button
+                                className="ligacao alvo-toque"
+                                disabled={carregandoEntregas}
+                                onClick={() => setTentativaEntregas((n) => n + 1)}
+                              >
+                                Tentar de novo
+                              </button>
+                            </div>
+                          )}
                           <table className="paradas-rota">
                             <tbody>
                               {r.paradas.map((p, i) => {
@@ -1303,7 +1327,7 @@ export function Rotas() {
           </label>
         </div>
 
-        {prontos.length === 0 && (
+        {carregado && prontos.length === 0 && (
           <div className="vazio">
             Nenhum pedido pronto para rota — importe notas, resolva os mapeamentos pendentes ou
             libere pedidos em "Fora da montagem", abaixo.
@@ -1331,7 +1355,7 @@ export function Rotas() {
                       // trocar aqui mudaria o CD da rota em silêncio, com a tela
                       // ainda dizendo "Partida: <o das notas>". Para isso existe
                       // o "trocar" da partida.
-                      disabled={carregandoGrupos || Boolean(cdDasNotas)}
+                      disabled={Boolean(cdDasNotas)}
                       title={cdDasNotas ? 'A partida vem das notas marcadas — limpe a seleção para ver outro CD' : undefined}
                       onChange={(e) => {
                         setCdId(e.target.value);
@@ -1346,22 +1370,15 @@ export function Rotas() {
                     </select>
                   </label>
                 )}
-                <button disabled={carregandoGrupos} onClick={() => void sugerirGrupos()}>
-                  {carregandoGrupos ? 'agrupando…' : '🗺 agrupar por cidade'}
+                <button onClick={() => setMostrarCidades((m) => !m)}>
+                  {mostrarCidades ? 'esconder as cidades' : '🗺 agrupar por cidade'}
                 </button>
               </div>
             </div>
-            {erroGrupos && <div className="erro">{erroGrupos}</div>}
             {grupos !== null && grupos.length === 0 && (
               <div className="vazio">Nada a agrupar com os pedidos prontos de agora.</div>
             )}
-            {grupos !== null && grupos.length > 0 && !algumaCidadeAberta && (
-              <div className="vazio">
-                As cidades sugeridas já saíram em rota. Clique em agrupar de novo para ver o que
-                ficou pronto depois.
-              </div>
-            )}
-            {grupos !== null && algumaCidadeAberta && (
+            {grupos !== null && grupos.length > 0 && (
               <>
                 <p style={{ color: 'var(--texto-2)', margin: '4px 0 8px' }}>
                   Da mais distante para a mais perto do CD. Clique para pôr a cidade na rota ou
@@ -1371,7 +1388,8 @@ export function Rotas() {
                 <div className="grupos">
                   {grupos.map((g) => {
                     const { vivos, marcado } = estadoDoGrupo(g.ids, idsProntos, selecionados);
-                    // Cidade que já saiu inteira numa rota publicada some da sugestão.
+                    // Guarda: as cidades saem dos prontos de agora, então todo cartão tem
+                    // pedido; um sem nenhum vivo não tem o que pôr na rota.
                     if (vivos.length === 0) return null;
                     const semPonto = excecoesDaSelecao(
                       [{ municipio: g.municipio, cdId: cdDosGrupos }],
@@ -1392,8 +1410,8 @@ export function Rotas() {
                         <div className="grupo-numeros">
                           {vivos.length} parada(s)
                           {semPonto > 0 && ` + ${semPonto} sem ponto`}
-                          {g.distanciaDoCdKm != null && ` · ${g.distanciaDoCdKm} km do CD`}
-                          {` · ${g.extensaoKm} km de ponta a ponta`}
+                          {g.distanciaDoCdKm != null && ` · ${numeroPtBr(g.distanciaDoCdKm)} km do CD`}
+                          {` · ${numeroPtBr(g.extensaoKm)} km de ponta a ponta`}
                         </div>
                       </button>
                     );
@@ -1643,7 +1661,8 @@ export function Rotas() {
       <ForaDaMontagem
         pedidos={pedidos}
         clientes={clientes}
-        aoAlterar={recarregarTudo}
+        carregado={carregado}
+        aoAlterar={carregar}
       />
 
       {previa && (
@@ -1655,7 +1674,7 @@ export function Rotas() {
               <div className="rotulo">Paradas</div>
             </div>
             <div className="metrica">
-              <div className="valor">{previa.distanciaTotalKm}</div>
+              <div className="valor">{numeroPtBr(previa.distanciaTotalKm)}</div>
               <div className="rotulo">km totais</div>
             </div>
             <div className="metrica">
@@ -1829,7 +1848,7 @@ function PosicaoDoMotorista({
       </a>
       {km != null && proxima && (
         <div className="sub">
-          {km} km de {proxima.nome?.trim().split(/\s+/)[0] || 'parada'}
+          {numeroPtBr(km)} km de {proxima.nome?.trim().split(/\s+/)[0] || 'parada'}
         </div>
       )}
       {velha && <div className="sub">sem sinal ou app fechado</div>}

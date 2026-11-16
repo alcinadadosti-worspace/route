@@ -25,7 +25,7 @@ Mapa embarcado em PMTiles no OPFS. Roteirizador OSRM próprio.
 npm test          # node --test em todos os workspaces
 npm run typecheck
 npm run build
-npm run publicar-rules -w @rota/api   # firestore.rules + storage.rules
+npm run publicar-rules -w @rota/api -- firestore   # ou storage | tudo; só arquivo commitado
 ```
 
 ## O que torna esta base diferente

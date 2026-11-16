@@ -55,11 +55,15 @@ service cloud.firestore {
         && resource.data.motoristaId == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['paradas', 'status', 'concluidaEm'])
-        // O campo atualiza CAMPOS das paradas (status, chegouEm, avisadoEm…),
-        // nunca a composição da rota: mesma contagem antes e depois. Sem isto,
-        // o dono poderia acrescentar parada forjada ou sumir com uma — e toda
-        // escrita legítima do app preserva o tamanho (é sempre um map sobre o
-        // mesmo array).
+        // O campo atualiza CAMPOS das paradas (status, chegouEm, avisadoEm…):
+        // mesma contagem antes e depois, e toda escrita legítima do app
+        // preserva o tamanho (é sempre um map sobre o mesmo array). Sem isto, o
+        // dono acrescentava ou sumia com parada. ATENÇÃO: é SÓ a contagem —
+        // rules não percorrem listas, então trocar uma parada por outra do
+        // mesmo tamanho, ou marcá-la entregue sem pedido nem registro, passa
+        // (testado no emulador). E uma escrita velha da fila offline do app
+        // sobrescreve uma baixa do painel dada no meio. Fechar isso exige
+        // versão no doc (concorrência otimista) ou as paradas num map por id.
         && request.resource.data.paradas is list
         && request.resource.data.paradas.size() == resource.data.paradas.size()
         // Só pode MUDAR o status para em_execucao/concluida — ou deixá-lo como

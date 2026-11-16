@@ -4,6 +4,7 @@ import type { RevendedoraCandidata } from '@rota/shared';
 import {
   camposIniciais,
   clienteDoErp,
+  corpoDoDesligar,
   corpoDoFormulario,
   formularioAlterado,
   resumoDoSalvo,
@@ -91,4 +92,57 @@ test('o resumo diz o que foi gravado de fato', () => {
     'referência, ligado ao cód. 70000001 — salvo.',
   );
   assert.equal(resumoDoSalvo({ telefone: '' }, null), 'telefone apagado — salvo.');
+});
+
+test('desligar a homônima apaga o telefone que veio DELA; o telefone próprio do Admin fica', () => {
+  // O "É ela" copiou (82) 98888-7777 da revendedora errada.
+  const salvo = { telefone: '+5582988887777', observacoes: '' };
+  const dela = candidata('25405384', { telefone: '+5582988887777' });
+  const inicial = camposIniciais(salvo);
+  // Só {codigo: null} deixava o número da outra pessoa no cliente.
+  assert.deepEqual(corpoDoDesligar(inicial, inicial, salvo, dela), { codigo: null, telefone: '' });
+  // Escrito de outro jeito na base: o mesmo número.
+  assert.deepEqual(corpoDoDesligar(inicial, inicial, salvo, { ...dela, telefone: '(82) 98888-7777' }), {
+    codigo: null,
+    telefone: '',
+  });
+  // O Admin já tinha posto outro número: não é o dela, fica.
+  const proprio = { telefone: '+5582911112222', observacoes: '' };
+  assert.deepEqual(corpoDoDesligar(camposIniciais(proprio), camposIniciais(proprio), proprio, dela), { codigo: null });
+  // A desligada não tinha telefone, ou não foi achada: nada a apagar.
+  assert.deepEqual(corpoDoDesligar(inicial, inicial, salvo, { ...dela, telefone: null }), { codigo: null });
+  assert.deepEqual(corpoDoDesligar(inicial, inicial, salvo, null), { codigo: null });
+  // Digitou o número certo antes de desligar: vai o digitado, não o apagar.
+  const digitado = { ...inicial, telefone: '(82) 93333-4444' };
+  assert.deepEqual(corpoDoDesligar(inicial, digitado, salvo, dela), { codigo: null, telefone: '(82) 93333-4444' });
+});
+
+test('desligar tira também a referência e o papel que vieram DELA — o que é do Admin fica', () => {
+  // O "É ela" pôs a referência dela no "como chegar" vazio e mandou o papel dela.
+  const dela = candidata('25405384', { referencia: 'Perto do posto Ipiranga', papel: 'Revendedora' });
+  const salvo = { telefone: null, observacoes: 'Perto do posto Ipiranga ', papel: 'Revendedora' };
+  const inicial = camposIniciais(salvo);
+  assert.deepEqual(corpoDoDesligar(inicial, inicial, salvo, dela), { codigo: null, observacoes: '', papel: null });
+  // Referência escrita pelo Admin (ou pelo motorista) é outra: fica. Papel diferente: fica.
+  const doAdmin = { telefone: null, observacoes: 'casa azul, portão de ferro', papel: 'Consumidor Final' };
+  assert.deepEqual(corpoDoDesligar(camposIniciais(doAdmin), camposIniciais(doAdmin), doAdmin, dela), { codigo: null });
+  // O Admin mexeu no campo: vai o que ele escreveu.
+  const mexeu = { ...inicial, observacoes: 'entrar pela lateral' };
+  assert.deepEqual(corpoDoDesligar(inicial, mexeu, salvo, dela), {
+    codigo: null,
+    observacoes: 'entrar pela lateral',
+    papel: null,
+  });
+  // Papel salvo desconhecido (a lista da Importação não o traz): não mexe.
+  const semPapel = { telefone: null, observacoes: '' };
+  assert.deepEqual(corpoDoDesligar(camposIniciais(semPapel), camposIniciais(semPapel), semPapel, dela), { codigo: null });
+});
+
+test('o resumo do desligar diz o que foi feito', () => {
+  assert.equal(resumoDoSalvo({ codigo: null }, null), 'desligado da revendedora — salvo.');
+  assert.equal(resumoDoSalvo({ codigo: null, telefone: '' }, null), 'telefone apagado, desligado da revendedora — salvo.');
+  assert.equal(
+    resumoDoSalvo({ codigo: null, observacoes: '', papel: null }, null),
+    'referência apagada, papel apagado, desligado da revendedora — salvo.',
+  );
 });

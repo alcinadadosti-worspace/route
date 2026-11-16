@@ -21,7 +21,7 @@ export type TipoForaDaMontagem = 'todos' | 'entregue_no_erp' | 'retirada';
 export interface FiltroForaDaMontagem {
   vista: VistaForaDaMontagem;
   tipo: TipoForaDaMontagem;
-  /** `chaveDeMunicipio` da cidade, ou '' para todas. */
+  /** `chaveDeMunicipio` da cidade, `SEM_CIDADE` para as sem cidade, ou '' para todas. */
   cidade: string;
   busca: string;
 }
@@ -39,6 +39,17 @@ export interface ListaForaDaMontagem {
   /** Cidades da vista/tipo atuais, para o seletor — com quantos em cada. */
   cidades: Array<{ chave: string; nome: string; n: number }>;
   contagem: { retiradas: number; entreguesNoErp: number; liberados: number };
+}
+
+/**
+ * Valor do seletor para os pedidos SEM cidade. A chave deles era a de "—",
+ * que sem letras vira `''` — o mesmo valor de "Todas as cidades": escolher
+ * "— (5)" para achar os cinco sem cidade mostrava a lista inteira.
+ */
+export const SEM_CIDADE = '(sem cidade)';
+
+function chaveDaCidade(nome: string): string {
+  return chaveDeMunicipio(nome) || SEM_CIDADE;
 }
 
 export function listarForaDaMontagem(
@@ -68,7 +79,7 @@ export function listarForaDaMontagem(
   // agrupamento) — "OLHO D'ÁGUA GRANDE" e "OLHO DÁGUA GRANDE" estão na planilha.
   const porCidade = new Map<string, { chave: string; nome: string; n: number }>();
   for (const l of base) {
-    const chave = chaveDeMunicipio(l.cidade);
+    const chave = chaveDaCidade(l.cidade);
     const atual = porCidade.get(chave) ?? { chave, nome: l.cidade, n: 0 };
     atual.n += 1;
     porCidade.set(chave, atual);
@@ -76,7 +87,7 @@ export function listarForaDaMontagem(
   const cidades = [...porCidade.values()].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
 
   const linhas = base
-    .filter((l) => !filtro.cidade || chaveDeMunicipio(l.cidade) === filtro.cidade)
+    .filter((l) => !filtro.cidade || chaveDaCidade(l.cidade) === filtro.cidade)
     .filter((l) => casaBusca(l.pedido, l.cliente, filtro.busca))
     // Mais recente primeiro: o que ainda não foi entregue costuma ser o da
     // semana, e o ERP só marca "entregue" sozinho o que tem mais de 6 dias.

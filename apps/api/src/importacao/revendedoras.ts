@@ -10,6 +10,7 @@ import {
 } from '@rota/shared';
 import type { LinhaCadastro } from './cadastro.js';
 import { chaveDeRevendedora } from './casamento.js';
+import { nomeComDocumento } from './documento-no-nome.js';
 import { enderecoDeBloco, extrairCoordenada, type BlocoEndereco, type LinhaPlanilha } from './planilha.js';
 import { realinharPedidosDosClientes } from './servico.js';
 import type { FonteRevendedora, FontesDaRevendedora, Repositorio, Revendedora } from '../db/repositorio.js';
@@ -257,6 +258,11 @@ export function revendedorasDosPedidos(linhas: LinhaPlanilha[]): Map<string, Rev
   const porCodigo = new Map<string, Revendedora>();
   for (const linha of linhas) {
     if (!/^\d{1,20}$/.test(linha.pessoa)) continue;
+    // CPF ou e-mail no nome: a mesma regra (e a mesma função) do leitor do
+    // cadastro, que já descartava a linha. Os pedidos da pessoa trazem o mesmo
+    // nome do registro dela, e a fonte "pedido" vence o cadastro — o documento
+    // virava o nome da revendedora na base.
+    if (nomeComDocumento(linha.nome)) continue;
     const junta = mesclarRevendedora(porCodigo.get(linha.pessoa), revendedoraDoPedido(linha));
     if (junta) porCodigo.set(linha.pessoa, junta);
   }

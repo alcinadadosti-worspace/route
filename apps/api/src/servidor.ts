@@ -25,6 +25,15 @@ const firestore = criarRepositorioFirestore();
 const geocodificador = criarGeocodificadorGoogle();
 const osrm = criarClienteOsrm();
 const autenticador = criarAutenticador();
+
+// No Render (que define RENDER), sem credencial a API subia ABERTA e em
+// memória, só com um aviso no log: o /health respondia ok, o painel recebia
+// "importado N", e tudo sumia no próximo spin-down. Recusar a subida faz o
+// deploy falhar à vista — e o Render mantém a versão anterior no ar.
+if (process.env.RENDER && (!firestore || !autenticador)) {
+  console.error('FIREBASE_SERVICE_ACCOUNT ausente ou inválida no Render: a API não sobe aberta nem em memória.');
+  process.exit(1);
+}
 const app = await criarApp({
   repo: firestore ?? new RepositorioMemoria(),
   geocodificador,

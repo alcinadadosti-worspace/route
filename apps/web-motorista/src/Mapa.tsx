@@ -47,7 +47,11 @@ export function Mapa({
   /** Traçado planejado (encoded polyline). Sem ele, liga os pontos em linha reta. */
   polyline?: string;
   estilo: StyleSpecification;
-  /** Toque em "Navegar até aqui" no balão da parada — o mapa vira o seletor. */
+  /**
+   * Toque em "Navegar até aqui" no balão da parada — o mapa vira o seletor.
+   * Ausente = o balão não oferece navegar (rota FECHADA: navegar até a parada
+   * levava a confirmá-la, e confirmar reabria a rota sozinha).
+   */
   aoEscolherParada?: (pedidoId: string) => void;
   /**
    * Parada em foco (índice 0-based). Com foco, o mapa desenha SÓ o trecho que
@@ -67,6 +71,9 @@ export function Mapa({
   aoEscolherRef.current = aoEscolherParada;
   const aoFocarRef = useRef(aoFocarParada);
   aoFocarRef.current = aoFocarParada;
+  // O callback vai por referência, mas TER ou não o botão é parte do balão,
+  // montado na criação do mapa: fechar ou reabrir a rota recria o mapa.
+  const podeNavegar = Boolean(aoEscolherParada);
 
   /**
    * Traçado e emendas por parada. Sem polyline do OSRM, a ligação reta entre os
@@ -137,7 +144,7 @@ export function Mapa({
 
     paradas.forEach((p, indice) => {
       const balao = new Popup({ offset: 24 });
-      balao.setDOMContent(balaoDaParada(p, indice, aoEscolherRef, aoFocarRef, balao));
+      balao.setDOMContent(balaoDaParada(p, indice, podeNavegar, aoEscolherRef, aoFocarRef, balao));
       new Marker({ color: COR_STATUS[p.status] })
         .setLngLat([p.coordenada.lng, p.coordenada.lat])
         .setPopup(balao)
@@ -151,7 +158,7 @@ export function Mapa({
       setPronto(false);
       mapa.remove();
     };
-  }, [cd, paradas, desenho, estilo]);
+  }, [cd, paradas, desenho, estilo, podeNavegar]);
 
   // Foco: redesenha a linha e enquadra o trecho, SEM recriar o mapa — recriar
   // recarregaria o basemap a cada toque de parada.
@@ -190,6 +197,7 @@ export function Mapa({
 function balaoDaParada(
   p: PontoMapa,
   indice: number,
+  podeNavegar: boolean,
   aoEscolherRef: { current: ((pedidoId: string) => void) | undefined },
   aoFocarRef: { current: ((indice: number) => void) | undefined },
   balao: Popup,
@@ -216,7 +224,7 @@ function balaoDaParada(
   conteudo.appendChild(focar);
 
   const pendente = p.status === 'pendente' || p.status === 'trilha';
-  if (p.pedidoId && pendente) {
+  if (p.pedidoId && pendente && podeNavegar) {
     const botao = document.createElement('button');
     botao.type = 'button';
     botao.className = 'balao-navegar';

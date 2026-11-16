@@ -18,8 +18,35 @@ export interface ResultadoGeocodificacao {
 }
 
 export interface Geocodificador {
+  /**
+   * `null` = DEFINITIVO: o endereço não existe no mapa (vale guardar, para não
+   * pagar a mesma busca de novo). Exceção = PASSAGEIRO: a Google não respondeu
+   * agora (rede, 5xx, cota, chave) — nada se guarda, tenta-se depois.
+   */
   geocodificar(endereco: EnderecoFiscal): Promise<ResultadoGeocodificacao | null>;
 }
+
+/**
+ * A Google não respondeu AGORA — o que é diferente de "esse endereço não existe
+ * no mapa". Antes as duas coisas eram `null`, e um timeout ou a cota estourada
+ * viravam a marca permanente de "a busca não achou": depois que a Google
+ * voltava, nenhum clique em "Localizar" buscava mais aquele endereço.
+ *
+ * `pararLote`: a recusa vale para TODA chamada seguinte (cota, chave recusada),
+ * e seguir batendo no resto do lote só repete o erro.
+ */
+export class FalhaDeGeocodificacao extends Error {
+  constructor(
+    motivo: string,
+    readonly pararLote: boolean,
+  ) {
+    super(`A Google não respondeu a busca de endereço (${motivo})`);
+    this.name = 'FalhaDeGeocodificacao';
+  }
+}
+
+/** Status da Geocoding API que recusam qualquer busca até a situação mudar. */
+const RECUSAS = new Set(['OVER_QUERY_LIMIT', 'OVER_DAILY_LIMIT', 'REQUEST_DENIED']);
 
 const ENDPOINT = 'https://maps.googleapis.com/maps/api/geocode/json';
 
@@ -42,11 +69,19 @@ export function criarGeocodificadorGoogle(
 
       const parametros = new URLSearchParams({ address: texto, region: 'br', key: chave });
       const resposta = await fetch(`${ENDPOINT}?${parametros.toString()}`);
-      if (!resposta.ok) return null;
+      if (!resposta.ok) {
+        throw new FalhaDeGeocodificacao(`HTTP ${resposta.status}`, resposta.status === 403 || resposta.status === 429);
+      }
 
       const corpo: any = await resposta.json();
+      const status = String(corpo?.status ?? '');
+      // Definitivos: ZERO_RESULTS é o endereço que não existe no mapa;
+      // INVALID_REQUEST é a busca sem endereço (campos vazios) — repetir a
+      // mesma busca dá o mesmo resultado.
+      if (status === 'ZERO_RESULTS' || status === 'INVALID_REQUEST') return null;
+      if (status !== 'OK') throw new FalhaDeGeocodificacao(status || 'resposta sem status', RECUSAS.has(status));
       const resultado = corpo?.results?.[0];
-      if (corpo?.status !== 'OK' || !resultado) return null;
+      if (!resultado) return null;
 
       const local = resultado.geometry?.location;
       if (typeof local?.lat !== 'number' || typeof local?.lng !== 'number') return null;

@@ -40,7 +40,11 @@ export function aplicarBaixas(rota: Rota, baixas: BaixaPedida[], marca: BaixaNoP
   const naoEntregues: string[] = [];
   for (const b of baixas) {
     if (!RESULTADOS.includes(b?.resultado)) {
-      return { ok: false, erro: `Resultado inválido: ${String(b?.resultado)}` };
+      // Item nulo ou sem resultado dizia "Resultado inválido: undefined".
+      return {
+        ok: false,
+        erro: b?.resultado === undefined ? 'Baixa sem resultado (entregue ou não entregue)' : `Resultado inválido: ${String(b.resultado)}`,
+      };
     }
     if (vistos.has(b.pedidoId)) {
       return { ok: false, erro: `Pedido ${b.pedidoId} aparece duas vezes na mesma baixa` };

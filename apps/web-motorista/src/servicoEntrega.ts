@@ -1,14 +1,69 @@
 import { collection, doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
-import {
-  aplicarResultadoParada,
-  type Entrega,
-  type GeoPonto,
-  type ParadaRota,
-  type ResultadoEntrega,
-  type Rota,
-} from '@rota/shared';
+import type { GeoPonto, ParadaRota, ResultadoEntrega, Rota } from '@rota/shared';
 import { db } from './firebase';
-import { enfileirarComprovante } from './servicoFotos';
+import { descartarComprovanteGuardado } from './servicoFotos';
+import type { FalhaDeSincronizacao, TipoDeFalha } from './falhaSync';
+import { aplicarRemendos, anotarRemendo, type CamposDeCampo, type Remendo } from './remendos';
+import { montarEntrega, paradasComResultado, PRECISAO_MAXIMA_CONFIRMACAO_M } from './registroEntrega';
+
+export { PRECISAO_MAXIMA_CONFIRMACAO_M };
+
+/**
+ * O que foi gravado em cada rota e ainda não voltou no snapshot (ver
+ * `remendos.ts`). Toda escrita de `paradas` parte de `paradasEfetivas`, nunca
+ * do array cru da tela.
+ */
+const remendosPorRota = new Map<string, Map<string, Remendo>>();
+
+/**
+ * Escrita recusada pelo servidor ao voltar a rede. O caso real: o escritório
+ * tirou um pedido da rota (cancelado no ERP) enquanto o motorista estava sem
+ * sinal, e as rules recusam o array de paradas com o tamanho antigo — a
+ * confirmação voltava para "a entregar" com um `console.error` e mais nada.
+ * Quem ouve (o App) avisa o motorista; o que dizer de cada tipo e quando a
+ * faixa sai mora em `falhaSync.ts`.
+ */
+const ouvintesDeFalha = new Set<(f: FalhaDeSincronizacao) => void>();
+export function aoFalharSincronizacao(ouvinte: (f: FalhaDeSincronizacao) => void): () => void {
+  ouvintesDeFalha.add(ouvinte);
+  return () => ouvintesDeFalha.delete(ouvinte);
+}
+function falhou(rotaId: string, tipo: TipoDeFalha, erro: unknown): void {
+  console.error(`Falha na sincronização (${tipo})`, erro);
+  // Escrita de paradas recusada: o cache local voltou ao que o servidor tem, e
+  // um remendo dela reaplicaria por cima, na próxima escrita, o que foi recusado.
+  if (tipo !== 'registro') remendosPorRota.delete(rotaId);
+  for (const ouvinte of ouvintesDeFalha) ouvinte({ rotaId, tipo });
+}
+
+/**
+ * As paradas da rota como o app as gravou por último. É daqui que sai toda
+ * escrita do array — e a checagem "esta parada já foi resolvida?", que no
+ * array cru da tela ainda não enxerga a confirmação de milissegundos atrás.
+ */
+export function paradasEfetivas(rota: { id: string } & Pick<Rota, 'paradas'>): ParadaRota[] {
+  const { paradas, restantes } = aplicarRemendos(
+    rota.paradas,
+    remendosPorRota.get(rota.id) ?? new Map(),
+    Date.now(),
+  );
+  if (restantes.size > 0) remendosPorRota.set(rota.id, restantes);
+  else remendosPorRota.delete(rota.id);
+  return paradas;
+}
+
+function anotar(rotaId: string, pedidoId: string, campos: CamposDeCampo): void {
+  remendosPorRota.set(rotaId, anotarRemendo(remendosPorRota.get(rotaId) ?? new Map(), pedidoId, campos, Date.now()));
+}
+
+/**
+ * Id do registro de entrega, gerado no aparelho ANTES de confirmar: o caminho
+ * do comprovante leva este id, e a foto é guardada com ele antes do registro
+ * nascer — o registro é imutável e não aceitaria o caminho depois.
+ */
+export function novoIdDeEntrega(): string {
+  return doc(collection(db, 'entregas')).id;
+}
 
 /**
  * Confirmação em campo (RF-18): um toque registra a entrega (ou o insucesso
@@ -16,57 +71,44 @@ import { enfileirarComprovante } from './servicoFotos';
  * offline do Firestore (Fluxo 5) — funcionam sem rede e sincronizam sozinhas;
  * a tela reage na hora pelo cache local.
  *
- * Rota e pedido são gravados SÍNCRONOS, antes de esperar o GPS: o documento
- * da rota carrega o array inteiro de paradas, e duas confirmações dentro da
- * janela do GPS (até 8 s) partiriam do mesmo array — a segunda desfazia a
- * primeira. Só o registro de entrega, que é um doc próprio e imutável,
- * espera a posição.
+ * TUDO no mesmo tick, sem espera no meio: o lote rota+pedido e o registro de
+ * entrega. O registro esperava o GPS DEPOIS do lote (até 8 s), e o Android
+ * matava o app ao abrir o WhatsApp do recibo — que o motorista toca logo que o
+ * card vira "Entregue". O registro imutável (GPS, quem recebeu, caminho do
+ * comprovante) nunca nascia, e a foto subia órfã. Quem chama traz a posição
+ * já lida (a guarda de distância lê o GPS; o destino "a mapear" usa a leitura
+ * que a tela já tem).
+ *
+ * O registro fica FORA do lote de propósito: quando o escritório muda a rota
+ * com o motorista sem sinal, o lote é recusado inteiro, e é o registro aceito
+ * que a API usa para devolver a confirmação à rota (`reconciliar`).
  */
-/**
- * Escrita recusada pelo servidor ao voltar a rede. O caso real: o escritório
- * tirou um pedido da rota (cancelado no ERP) enquanto o motorista estava sem
- * sinal, e as rules recusam o array de paradas com o tamanho antigo — a
- * confirmação voltava para "a entregar" com um `console.error` e mais nada.
- * Quem ouve (o App) avisa o motorista e pede ao servidor para conferir pelos
- * registros de entrega, que foram aceitos.
- */
-export interface FalhaDeSincronizacao {
-  rotaId: string;
-  oQue: string;
-}
-const ouvintesDeFalha = new Set<(f: FalhaDeSincronizacao) => void>();
-export function aoFalharSincronizacao(ouvinte: (f: FalhaDeSincronizacao) => void): () => void {
-  ouvintesDeFalha.add(ouvinte);
-  return () => ouvintesDeFalha.delete(ouvinte);
-}
-function falhou(rotaId: string, oQue: string, erro: unknown): void {
-  console.error(`Falha na sincronização (${oQue})`, erro);
-  for (const ouvinte of ouvintesDeFalha) ouvinte({ rotaId, oQue });
-}
-
 export function registrarResultado(
   rota: { id: string } & Rota,
-  parada: ParadaRota,
+  pedidoId: string,
   resultado: ResultadoEntrega,
   uid: string,
-  comprovante: { recebidoPor?: string | null; foto?: Blob | null } = {},
+  registro: {
+    entregaId: string;
+    posicao: GeoPonto | null;
+    recebidoPor?: string | null;
+    /** A foto do comprovante está GUARDADA na fila do aparelho. */
+    fotoGuardada: boolean;
+  },
 ): void {
-  const statusPedido = resultado === 'entregue' ? 'entregue' : 'insucesso';
+  const efetivas = paradasEfetivas(rota);
+  const parada = efetivas.find((p) => p.pedidoId === pedidoId);
+  if (!parada) return;
   const confirmadaEm = new Date().toISOString();
-  const { paradas: aplicadas, statusRota } = aplicarResultadoParada(
-    rota.paradas,
-    parada.pedidoId,
-    statusPedido,
+  const { paradas, statusRota, statusPedido, campos } = paradasComResultado(
+    efetivas,
+    pedidoId,
+    resultado,
     rota.excecoes ?? [],
+    registro.recebidoPor,
+    confirmadaEm,
   );
-  const nomeRecebedor = (comprovante.recebidoPor ?? '').trim() || null;
-  // O nome vai TAMBÉM para a parada: o registro de entrega é a fonte de
-  // verdade, mas é o card que precisa exibi-lo e citá-lo no recibo.
-  const paradas = aplicadas.map((p) =>
-    p.pedidoId === parada.pedidoId
-      ? { ...p, recebidoPor: nomeRecebedor, confirmadaEm }
-      : p,
-  );
+  anotar(rota.id, pedidoId, campos);
 
   const batch = writeBatch(db);
   batch.update(doc(db, 'rotas', rota.id), {
@@ -74,49 +116,53 @@ export function registrarResultado(
     status: statusRota,
     concluidaEm: statusRota === 'concluida' ? confirmadaEm : null,
   });
-  batch.update(doc(db, 'pedidos', parada.pedidoId), { status: statusPedido });
-  batch.commit().catch((erro) => falhou(rota.id, 'confirmação', erro));
+  batch.update(doc(db, 'pedidos', pedidoId), { status: statusPedido });
+  batch.commit().catch((erro) => falhou(rota.id, 'confirmacao', erro));
+
+  const entrega = montarEntrega({
+    entregaId: registro.entregaId,
+    pedidoId,
+    rotaId: rota.id,
+    clienteId: parada.clienteId,
+    resultado,
+    confirmadaEm,
+    posicao: registro.posicao,
+    uid,
+    recebidoPor: registro.recebidoPor,
+    fotoGuardada: registro.fotoGuardada,
+  });
+  // Recusado = o pedido saiu da rota ou foi apagado no escritório. Antes só ia
+  // para o console, e a faixa dizia ao motorista que "o registro ficou guardado".
+  // A foto sai da fila junto: sem registro que aponte para ela, subia órfã e
+  // imutável para o bucket (se ainda não subiu — a fila pode ter sido mais rápida).
+  setDoc(doc(db, 'entregas', registro.entregaId), entrega).catch((erro) => {
+    if (registro.fotoGuardada) void descartarComprovanteGuardado(registro.entregaId);
+    falhou(rota.id, 'registro', erro);
+  });
   navigator.vibrate?.(120);
+}
 
-  // O id sai AQUI, antes de gravar: o Firestore o gera no cliente. Isso permite
-  // escrever o caminho do comprovante no próprio registro — que é imutável e não
-  // aceitaria um `update` depois que a foto subisse.
-  const referencia = doc(collection(db, 'entregas'));
-  const comprovantePath = comprovante.foto
-    ? `entregas/${referencia.id}/comprovante.jpg`
-    : null;
-  if (comprovante.foto) void enfileirarComprovante(referencia.id, comprovante.foto);
-
-  void (async () => {
-    const entrega: Entrega = {
-      pedidoId: parada.pedidoId,
-      rotaId: rota.id,
-      clienteId: parada.clienteId,
-      resultado,
-      confirmadaEm,
-      posicaoConfirmacao: await posicaoAtual(),
-      gravadaPor: uid,
-      recebidoPor: nomeRecebedor,
-      comprovantePath,
-    };
-    setDoc(referencia, entrega).catch((erro) =>
-      console.error('Falha na sincronização da entrega', erro),
-    );
-  })();
+/** Grava campos de UMA parada a partir das paradas efetivas, pela fila offline. */
+function gravarCamposDaParada(
+  rota: { id: string } & Rota,
+  pedidoId: string,
+  campos: CamposDeCampo,
+  tipo: TipoDeFalha,
+): void {
+  const paradas = paradasEfetivas(rota).map((p) => (p.pedidoId === pedidoId ? { ...p, ...campos } : p));
+  anotar(rota.id, pedidoId, campos);
+  updateDoc(doc(db, 'rotas', rota.id), { paradas }).catch((erro) => falhou(rota.id, tipo, erro));
 }
 
 /**
  * Grava a chegada detectada na parada (seção 11.9). Mesma mecânica do aviso:
- * escreve o array de paradas a partir do snapshot atual, pela fila offline.
+ * escreve o array de paradas a partir das paradas efetivas, pela fila offline.
  * Idempotente por fora: quem já tem `chegouEm` não é reescrito — a PRIMEIRA
  * chegada é a que vale, senão reabrir a navegação na porta moveria o tempo.
  */
 export function registrarChegada(rota: { id: string } & Rota, pedidoId: string): void {
-  if (rota.paradas.find((p) => p.pedidoId === pedidoId)?.chegouEm) return;
-  const paradas = rota.paradas.map((p) =>
-    p.pedidoId === pedidoId ? { ...p, chegouEm: new Date().toISOString() } : p,
-  );
-  updateDoc(doc(db, 'rotas', rota.id), { paradas }).catch((erro) => falhou(rota.id, 'chegada', erro));
+  if (paradasEfetivas(rota).find((p) => p.pedidoId === pedidoId)?.chegouEm) return;
+  gravarCamposDaParada(rota, pedidoId, { chegouEm: new Date().toISOString() }, 'chegada');
 }
 
 /**
@@ -125,25 +171,16 @@ export function registrarChegada(rota: { id: string } & Rota, pedidoId: string):
  * o recibo é mandado depois de confirmar.
  */
 export function registrarRecibo(rota: { id: string } & Rota, pedidoId: string): void {
-  const paradas = rota.paradas.map((p) =>
-    p.pedidoId === pedidoId ? { ...p, reciboEnviadoEm: new Date().toISOString() } : p,
-  );
-  updateDoc(doc(db, 'rotas', rota.id), { paradas }).catch((erro) => falhou(rota.id, 'recibo', erro));
+  gravarCamposDaParada(rota, pedidoId, { reciboEnviadoEm: new Date().toISOString() }, 'recibo');
 }
 
 /**
  * Marca na parada que o cliente foi avisado (seção 11.8). O WhatsApp não
  * devolve nada ao app, então este registro é o único rastro: diante de um
  * "ausente", o Admin Estoque vê se o cliente tinha sido avisado.
- *
- * Escreve o array de paradas inteiro, como a confirmação de entrega — e pelo
- * mesmo motivo é síncrono a partir do snapshot atual.
  */
 export function registrarAviso(rota: { id: string } & Rota, pedidoId: string): void {
-  const paradas = rota.paradas.map((p) =>
-    p.pedidoId === pedidoId ? { ...p, avisadoEm: new Date().toISOString() } : p,
-  );
-  updateDoc(doc(db, 'rotas', rota.id), { paradas }).catch((erro) => falhou(rota.id, 'aviso', erro));
+  gravarCamposDaParada(rota, pedidoId, { avisadoEm: new Date().toISOString() }, 'aviso');
 }
 
 /**
@@ -175,9 +212,8 @@ export function reabrirRota(rotaId: string): void {
 
 /**
  * Posição de agora, melhor esforço: null quando o GPS falha ou demora — quem
- * chama decide o que fazer sem posição. Exportada porque a guarda de distância
- * da confirmação usa a mesma leitura (com `maximumAge`, a segunda chamada sai
- * do cache do aparelho — não custa outra espera).
+ * chama decide o que fazer sem posição. É a leitura da guarda de distância, e
+ * a mesma vai para o registro de entrega (sem segunda espera).
  */
 export function posicaoAtual(): Promise<GeoPonto | null> {
   return new Promise((resolve) => {
@@ -198,6 +234,3 @@ export function posicaoAtual(): Promise<GeoPonto | null> {
     );
   });
 }
-
-/** Acima disto a leitura é de rede, não de satélite: não serve de prova. */
-export const PRECISAO_MAXIMA_CONFIRMACAO_M = 100;

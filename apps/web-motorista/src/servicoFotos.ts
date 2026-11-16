@@ -110,15 +110,35 @@ export function processarFilaFotos(): Promise<void> {
   });
 }
 
-/** Enfileira o comprovante de UMA entrega. Nome do arquivo = entregaId. */
-export function enfileirarComprovante(entregaId: string, foto: Blob): Promise<void> {
+/**
+ * Guarda no aparelho o comprovante de UMA entrega (nome do arquivo = entregaId)
+ * e só isso — quem sobe é `processarFilaComprovantes`. A confirmação ESPERA
+ * esta gravação: o registro de entrega é imutável, e só pode levar o caminho
+ * da foto se ela estiver de fato na fila. Antes a gravação era disparada sem
+ * espera, e uma falha do OPFS (aparelho cheio, navegação privada) deixava o
+ * registro apontando para uma foto que nunca ia existir, sem aviso nenhum.
+ */
+export function guardarComprovante(entregaId: string, foto: Blob): Promise<void> {
   return gravarNoAparelho(async () => {
     const dir = await pasta(PASTA_COMPROVANTES);
     const arquivo = await dir.getFileHandle(`${entregaId}.jpg`, { create: true });
     const escrita = await arquivo.createWritable();
     await escrita.write(foto);
     await escrita.close();
-  }).then(() => void processarFilaComprovantes());
+  });
+}
+
+/**
+ * Tira da fila um comprovante que não vai ter registro: a confirmação foi
+ * cancelada na guarda de distância, ou a gravação estourou o prazo e a entrega
+ * seguiu sem foto. Sem isto a foto subia órfã. Na mesma cadeia da gravação,
+ * então roda depois dela mesmo que ela termine tarde.
+ */
+export function descartarComprovanteGuardado(entregaId: string): Promise<void> {
+  return gravarNoAparelho(async () => {
+    const dir = await pasta(PASTA_COMPROVANTES);
+    await dir.removeEntry(`${entregaId}.jpg`).catch(() => {});
+  }).catch(() => {});
 }
 
 /**

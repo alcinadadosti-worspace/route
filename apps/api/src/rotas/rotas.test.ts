@@ -198,8 +198,8 @@ test('route() converte pernas, distância e duração', async () => {
   assert.equal(r.distanciaKm, 150);
   assert.equal(r.duracaoMin, 120);
   assert.deepEqual(r.pernas, [
-    { distanciaKm: 100, duracaoSeg: 4800 },
-    { distanciaKm: 50, duracaoSeg: 2400 },
+    { distanciaKm: 100, distanciaM: 100000, duracaoSeg: 4800 },
+    { distanciaKm: 50, distanciaM: 50000, duracaoSeg: 2400 },
   ]);
 });
 

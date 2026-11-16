@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react';
-import { formatarCarga, quantidadeDeItens, type Cliente, type Pedido } from '@rota/shared';
+import { formatarCarga, formatarDia, quantidadeDeItens, type Cliente, type Pedido } from '@rota/shared';
 import { apagarPedido, listarClientes, listarPedidos } from '../api';
 import { FotoReferencia } from '../FotoReferencia';
 import { CampoBusca } from '../CampoBusca';
@@ -62,7 +62,9 @@ export function Pedidos() {
     // que a parada sai do celular do motorista — é a consequência que importa.
     const aviso =
       p.status === 'em_rota'
-        ? `Apagar a nota ${p.numeroNota}/${p.serie}?\n\nEla está numa rota publicada: a parada sai da rota e desaparece do app do motorista. Se o PDF da rota já foi impresso, avise o motorista para NÃO entregar — a folha dele ainda tem a parada.`
+        ? // O aviso da volta também aqui: só o caso fora de rota o tinha, e a
+          // nota tirada da rota voltava pronta na planilha seguinte.
+          `Apagar a nota ${p.numeroNota}/${p.serie}?\n\nEla está numa rota publicada: a parada sai da rota e desaparece do app do motorista. Se o PDF da rota já foi impresso, avise o motorista para NÃO entregar — a folha dele ainda tem a parada.\n\nSe ela vier de novo numa planilha importada (as do ERP se repetem), ela volta.`
         : `Apagar a nota ${p.numeroNota}/${p.serie}? A importação dela é desfeita — mas, se ela vier de novo numa planilha importada (as do ERP se repetem), ela volta.`;
     if (!window.confirm(aviso)) return;
     setErro(null);
@@ -143,7 +145,9 @@ export function Pedidos() {
                     {p.numeroPedido ?? '—'} ·{' '}
                     {p.romaneio ? `romaneio ${p.romaneio}` : p.digitado ? 'digitado' : (p.lote ?? '—')}
                   </td>
-                  <td>{p.emitidoEm.slice(0, 10)}</td>
+                  {/* Dia como se lê aqui, 28/10/2026 — saía "2026-10-28". O emitidoEm já
+                      vem com o fuso de Maceió (-03:00): os 10 primeiros caracteres são o dia local. */}
+                  <td>{formatarDia(p.emitidoEm?.slice(0, 10), true)}</td>
                   {/* O romaneio não traz itens nem valor: "0" e "R$ 0,00" pareceriam
                       pedido vazio. */}
                   <td>{p.romaneio || p.digitado ? '—' : quantidadeDeItens(p)}</td>

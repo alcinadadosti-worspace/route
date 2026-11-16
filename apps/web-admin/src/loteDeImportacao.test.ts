@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { RelatorioImportacao } from '@rota/shared';
 import {
   cabecalhoDoLote,
+  conferirAindaACompletar,
   descricaoDoEnvio,
   mensagemDoDigitado,
   resolvidosFora,
@@ -65,7 +66,37 @@ test('a MESMA folha mandada duas vezes conta um romaneio; vale a versão mais no
 
 test('completado fora da tela sai da lista; o completado aqui e quem ainda espera, não', () => {
   const c = (id: string) => ({ id, nome: id, endereco: 'RUA A', telefone: null, observacoes: '' });
-  assert.deepEqual(resolvidosFora([c('a'), c('b'), c('c')], ['a'], { c: 'salvo' }), ['b']);
+  assert.deepEqual(resolvidosFora([c('a'), c('b'), c('c')], ['a'], { c: 'salvo' }, new Set(['a', 'b', 'c'])), ['b']);
+});
+
+test('mais de 200 a completar: pergunta em lotes de 200 e só tira da lista o que o servidor conferiu', async () => {
+  const id = (i: number) => i.toString(16).padStart(64, '0');
+  const lista = Array.from({ length: 230 }, (_, i) => ({ id: id(i), nome: `X${i}`, endereco: 'RUA A', telefone: null, observacoes: '' }));
+  const perguntados: number[] = [];
+  // O servidor de verdade corta em 200; aqui ninguém foi completado.
+  const consultar = async (lote: string[]) => {
+    perguntados.push(lote.length);
+    return lote.slice(0, 200);
+  };
+  const { conferidos, aindaEsperam } = await conferirAindaACompletar(lista.map((c) => c.id), consultar);
+  assert.deepEqual(perguntados, [200, 30]);
+  assert.deepEqual(resolvidosFora(lista, aindaEsperam, {}, conferidos), [], 'sumiam os 30 depois do 200º');
+
+  // Lote que falha não conta como conferido: quem não foi perguntado fica.
+  let vez = 0;
+  const caiNoSegundo = async (lote: string[]) => {
+    if (vez++ === 1) throw new Error('Sem resposta do servidor');
+    return lote.filter((x) => x !== id(5));
+  };
+  const parcial = await conferirAindaACompletar(lista.map((c) => c.id), caiNoSegundo);
+  assert.equal(parcial.conferidos.size, 200);
+  assert.deepEqual(resolvidosFora(lista, parcial.aindaEsperam, {}, parcial.conferidos), [id(5)]);
+});
+
+test('id fora do formato que o servidor aceita não conta como conferido', async () => {
+  const lista = [{ id: 'abc/def', nome: 'X', endereco: 'RUA A', telefone: null, observacoes: '' }];
+  const r = await conferirAindaACompletar(['abc/def'], async () => []);
+  assert.deepEqual(resolvidosFora(lista, r.aindaEsperam, {}, r.conferidos), []);
 });
 
 test('lote vazio não tem relatório; o "Fora da base" é refeito pela tela', () => {

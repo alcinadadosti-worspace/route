@@ -55,7 +55,7 @@ export async function darBaixa(
           resultado: {
             ok: false,
             status: 409,
-            erro: `Pedido ${pedido?.numeroNota ?? id} não está mais nesta rota — atualize a tela`,
+            erro: `${pedido ? `Nota ${pedido.numeroNota}` : `Pedido ${id}`} não está mais nesta rota — atualize a tela`,
           },
         };
       }

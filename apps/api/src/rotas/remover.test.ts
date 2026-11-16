@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Cliente, ParadaRota, Pedido, Rota } from '@rota/shared';
 import { removerPedido, removerRota } from './remover.js';
+import { darBaixa } from './baixa.js';
 import { RepositorioMemoria } from '../db/repositorio.js';
 
 const ROTA_ID = '2026-07-29_a1b2c3d4';
@@ -228,6 +229,67 @@ test('a posição compartilhada morre junto com a rota', async () => {
   const r = await removerRota(repo, ROTA_ID);
   assert.ok(r.ok);
   assert.deepEqual(await repo.posicoesDasRotas([ROTA_ID]), {});
+});
+
+test('desfazer a rota com uma baixa chegando no meio: ou recusa, ou a baixa não acha a rota', async () => {
+  // A conferência era uma leitura solta e os pedidos voltavam um a um: a baixa
+  // do p3 passava no meio e a rota era apagada com o p3 já entregue apontando
+  // para ela.
+  const repo = await cenario(['em_rota', 'em_rota', 'em_rota']);
+
+  const [r, b] = await Promise.all([
+    removerRota(repo, ROTA_ID),
+    darBaixa(repo, ROTA_ID, [{ pedidoId: 'p3', resultado: 'entregue' }], 'operador-2'),
+  ]);
+
+  const p3 = (await repo.obterPedido('p3'))!;
+  if (p3.status === 'entregue') {
+    assert.equal(r.ok, false, 'com entrega, a rota não pode ter sido apagada');
+    assert.ok(await repo.obterRota(ROTA_ID));
+  } else {
+    assert.equal(b.ok, false);
+    assert.equal(await repo.obterRota(ROTA_ID), null);
+    assert.equal(p3.rotaId, null);
+  }
+});
+
+test('desfazer a rota recusa se o PEDIDO já foi executado, mesmo com a parada atrasada', async () => {
+  const repo = await cenario(['em_rota', 'em_rota']);
+  const p2 = (await repo.obterPedido('p2'))!;
+  await repo.salvarPedido('p2', { ...p2, status: 'entregue' });
+
+  const r = await removerRota(repo, ROTA_ID);
+
+  assert.equal(r.ok, false);
+  assert.ok(await repo.obterRota(ROTA_ID));
+  assert.equal((await repo.obterPedido('p1'))!.status, 'em_rota', 'nada foi devolvido pela metade');
+});
+
+test('apagar pedido livre que uma publicação pôs numa rota no meio: a parada sai junto', async () => {
+  // O apagar cego por cima da publicação deixava a rota nova com uma parada
+  // sem pedido — a confirmação falharia em campo.
+  const repo = await cenario(['em_rota']);
+  await repo.salvarCliente('c9', clienteCom({ lat: -10.28, lng: -36.56 }));
+  await repo.salvarPedido('p9', pedidoDe('c9', 'pronto_para_rota', null));
+  const ler = repo.obterPedido.bind(repo);
+  let primeira = true;
+  repo.obterPedido = async (id) => {
+    const lido = await ler(id);
+    if (id === 'p9' && primeira) {
+      // Lido livre; logo depois a publicação de outra tela confirma.
+      primeira = false;
+      await repo.salvarPedido('p9', { ...lido!, status: 'em_rota', rotaId: ROTA_ID });
+      const rota = (await repo.obterRota(ROTA_ID))!;
+      await repo.salvarRota(ROTA_ID, { ...rota, paradas: [...rota.paradas, parada('p9', 'c9', 'em_rota')] });
+    }
+    return lido;
+  };
+
+  const r = await removerPedido(repo, 'p9');
+
+  assert.ok(r.ok);
+  assert.equal(await ler('p9'), null);
+  assert.deepEqual((await repo.obterRota(ROTA_ID))!.paradas.map((p) => p.pedidoId), ['p1']);
 });
 
 test('apagar o ÚLTIMO pedido leva a rota e a posição junto', async () => {

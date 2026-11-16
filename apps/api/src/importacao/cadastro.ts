@@ -7,6 +7,7 @@ import {
   varrerLinhas,
   type BlocoEndereco,
 } from './planilha.js';
+import { nomeComDocumento } from './documento-no-nome.js';
 
 /**
  * Leitura do cadastro de revendedoras do ERP (`ConsultaRevendedores_*.xlsx`):
@@ -145,8 +146,7 @@ export function cadastroDasPartes(partes: Record<string, string>): ResultadoCada
       // com o romaneio, e gravá-la guardaria o documento da pessoa na base.
       const cpf = semZerosAEsquerda(somenteDigitos(v('cpfcnpj')));
       const nome = v('nome');
-      const digitosDoNome = somenteDigitos(nome);
-      if (nome.includes('@') || digitosDoNome.length >= 11 || (cpf && semZerosAEsquerda(digitosDoNome) === cpf)) continue;
+      if (nomeComDocumento(nome, cpf)) continue;
       const naoEhCpf = (telefone: string) => !cpf || semZerosAEsquerda(somenteDigitos(telefone)) !== cpf;
 
       // Endereço de ENTREGA, que é o que a plataforma imprime no romaneio; o

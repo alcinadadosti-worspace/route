@@ -32,10 +32,15 @@ const ROTULO_STATUS: Record<string, string> = {
 export function ForaDaMontagem({
   pedidos,
   clientes,
+  carregado,
   aoAlterar,
 }: {
   pedidos: Array<{ id: string } & Pedido>;
   clientes: Record<string, Cliente>;
+  /** A tela de Rotas já recebeu os pedidos. Antes disso as contagens são zero
+   * de mentira: com a API acordando o cartão dizia "0 retirada(s)… 0
+   * liberado(s)", como se não houvesse nada fora da montagem. */
+  carregado: boolean;
   aoAlterar: () => void;
 }) {
   const [aberto, setAberto] = useState(false);
@@ -144,19 +149,21 @@ export function ForaDaMontagem({
         </button>
       </div>
       <p className="nota-publicacao">
-        {contagem.retiradas} retirada(s) na central · {contagem.entreguesNoErp} entrega(s) que o ERP já
-        dá como entregue · {contagem.liberados} liberado(s) para a rota. Não entram na montagem até você
-        liberar — o ERP marca "entregue" sozinho depois de 6 dias, e há retirada que vai no caminhão.
+        {carregado
+          ? `${contagem.retiradas} retirada(s) na central · ${contagem.entreguesNoErp} entrega(s) que o ERP já dá como entregue · ${contagem.liberados} liberado(s) para a rota.`
+          : 'Carregando os pedidos…'}{' '}
+        Não entram na montagem até você liberar — o ERP marca "entregue" sozinho depois de 6 dias, e há
+        retirada que vai no caminhão.
       </p>
 
       {aberto && (
         <>
           <div className="abas" role="tablist">
             <button role="tab" aria-selected={vista === 'fora'} onClick={() => setVista('fora')}>
-              Fora da montagem ({contagem.retiradas + contagem.entreguesNoErp})
+              Fora da montagem ({carregado ? contagem.retiradas + contagem.entreguesNoErp : '…'})
             </button>
             <button role="tab" aria-selected={vista === 'liberados'} onClick={() => setVista('liberados')}>
-              Liberados ({contagem.liberados})
+              Liberados ({carregado ? contagem.liberados : '…'})
             </button>
           </div>
 
@@ -184,7 +191,9 @@ export function ForaDaMontagem({
             />
           </div>
 
-          {lista.linhas.length === 0 ? (
+          {!carregado ? (
+            <div className="vazio">Carregando os pedidos…</div>
+          ) : lista.linhas.length === 0 ? (
             <div className="vazio">
               {vista === 'fora' ? 'Nada fora da montagem com este filtro.' : 'Nenhum pedido liberado esperando rota.'}
             </div>

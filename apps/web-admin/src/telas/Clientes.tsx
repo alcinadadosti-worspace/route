@@ -1,6 +1,6 @@
 import { BuscaNaBase } from '../BuscaNaBase';
 import { Fragment, useEffect, useMemo, useState } from 'react';
-import { normalizar, quantidadeDeItens, type Cliente, type Pedido } from '@rota/shared';
+import { formatarDia, normalizar, quantidadeDeItens, type Cliente, type Pedido } from '@rota/shared';
 import { listarClientes, listarPedidos, refazerPontoDoCliente } from '../api';
 import { FotoReferencia } from '../FotoReferencia';
 import { CompletarDados } from '../CompletarDados';
@@ -222,6 +222,7 @@ export function Clientes() {
                             telefone: c.telefone,
                             observacoes: c.observacoes,
                             codigoErp: c.codigoErp ?? null,
+                            papel: c.papel ?? null,
                           }}
                           pendente={c.completarDados === true}
                           aoConcluir={(atualizado) => {
@@ -255,7 +256,8 @@ export function Clientes() {
                               <span className="mono">
                                 {p.numeroNota}/{p.serie}
                               </span>
-                              <span>{p.emitidoEm.slice(0, 10)}</span>
+                              {/* 28/10/2026, não "2026-10-28" (o emitidoEm já vem no fuso de Maceió). */}
+                              <span>{formatarDia(p.emitidoEm?.slice(0, 10), true)}</span>
                               {/* Pedido do romaneio (ou digitado da folha) não traz itens nem valor. */}
                               <span>
                                 {p.romaneio
