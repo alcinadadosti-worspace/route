@@ -12,7 +12,13 @@ import { CompletarDados } from '../CompletarDados';
 import { PedidoDigitado } from '../PedidoDigitado';
 import { resumoDoSalvo } from '../formularioCliente';
 import { confirmarDescarte } from '../alteracoesPendentes';
-import { ANDAMENTO_INICIAL, resumoDaLocalizacao, somarLote, type AndamentoDaLocalizacao } from '../localizacao';
+import {
+  ANDAMENTO_INICIAL,
+  botaoDoLocalizar,
+  resumoDaLocalizacao,
+  somarLote,
+  type AndamentoDaLocalizacao,
+} from '../localizacao';
 import {
   cabecalhoDoLote,
   conferirAindaACompletar,
@@ -303,10 +309,11 @@ export function Importacao() {
 
   // Localizar no mapa: passo próprio (é PAGO), disponível sempre que há entrega
   // sem ponto — inclusive a liberada em "Fora da montagem".
+  const estadoLocalizar = botaoDoLocalizar(naFila);
   const botaoLocalizar = (
     <button
       className="primaria"
-      disabled={localizando !== null || enviando !== null || (naFila ?? 0) === 0}
+      disabled={localizando !== null || enviando !== null || !estadoLocalizar.habilitado}
       onClick={() => void localizar()}
     >
       {localizando ? (
@@ -315,7 +322,7 @@ export function Importacao() {
           Localizando… {localizando.feitos} feito(s), {localizando.restantes} na fila
         </>
       ) : (
-        `📍 Localizar endereços no mapa${naFila ? ` (${naFila} sem ponto)` : ''}`
+        estadoLocalizar.rotulo
       )}
     </button>
   );
@@ -450,8 +457,7 @@ export function Importacao() {
           </div>
           {!localizando && !ultimaLocalizacao && (
             <div className="decisao-aviso" style={{ marginTop: 8 }}>
-              A rota tem mais romaneios, ou um pedido que a folha em PDF não trouxe? Adicione com o ＋. Mandou todos?
-              Localize os endereços — depois a rota se monta na aba Rotas.
+              {estadoLocalizar.dica}
             </div>
           )}
           {resultadoDaLocalizacao}

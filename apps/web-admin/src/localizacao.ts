@@ -66,6 +66,38 @@ export function somarLote(
 }
 
 /** A frase do fim — sucesso só quando de fato não houve falha. */
+/**
+ * O botão "Localizar endereços" e a frase debaixo dele, conforme a fila.
+ *
+ * Fila VAZIA (os pedidos já chegaram com ponto: GPS do cadastro, busca de
+ * antes) é o caso comum depois de importar romaneio de clientes conhecidas — e
+ * a tela mandava "Localize os endereços" com o botão desligado: o Admin
+ * clicava e nada acontecia. Agora o botão diz que não há o que localizar.
+ *
+ * Fila DESCONHECIDA (a contagem não veio — API acordando, rede) não desliga:
+ * clicar busca do mesmo jeito, e o servidor responde o que houver.
+ */
+export function botaoDoLocalizar(
+  naFila: number | null,
+): { habilitado: boolean; rotulo: string; dica: string } {
+  if (naFila === 0) {
+    return {
+      habilitado: false,
+      rotulo: '✔ Todos os endereços já têm ponto no mapa',
+      dica:
+        'Nada a localizar: os pedidos já chegaram com ponto no mapa. Monte a rota na aba Rotas — ' +
+        'o motorista confirma o local certo de cada cliente na entrega.',
+    };
+  }
+  return {
+    habilitado: true,
+    rotulo: `📍 Localizar endereços no mapa${naFila ? ` (${naFila} sem ponto)` : ''}`,
+    dica:
+      'A rota tem mais romaneios, ou um pedido que a folha em PDF não trouxe? Adicione com o ＋. ' +
+      'Mandou todos? Localize os endereços — depois a rota se monta na aba Rotas.',
+  };
+}
+
 export function resumoDaLocalizacao(a: AndamentoDaLocalizacao): { tipo: 'sucesso' | 'erro'; texto: string } {
   if (a.googleRecusou) {
     return {
@@ -75,6 +107,11 @@ export function resumoDaLocalizacao(a: AndamentoDaLocalizacao): { tipo: 'sucesso
         `${a.feitos > 0 ? `${a.feitos} endereço(s) ganharam ponto antes disso; ` : ''}` +
         'os outros não foram procurados e continuam na fila — confira a chave e a cobrança da Google e tente de novo.',
     };
+  }
+  // Clicou com a contagem desconhecida e a fila estava vazia: dizer "0
+  // endereço(s) ganharam ponto" parecia falha.
+  if (a.feitos === 0 && a.semResultado === 0 && a.falhas === 0) {
+    return { tipo: 'sucesso', texto: 'Nenhum endereço sem ponto — nada a localizar. Monte a rota na aba Rotas.' };
   }
   const partes = [`${a.feitos} endereço(s) ganharam ponto`];
   if (a.semResultado > 0) {

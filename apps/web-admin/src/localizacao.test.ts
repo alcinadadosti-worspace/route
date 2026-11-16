@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ANDAMENTO_INICIAL, resumoDaLocalizacao, somarLote, type RespostaDoLote } from './localizacao.js';
+import { ANDAMENTO_INICIAL, botaoDoLocalizar, resumoDaLocalizacao, somarLote, type RespostaDoLote } from './localizacao.js';
 
 const lote = (r: Partial<RespostaDoLote>): RespostaDoLote => ({
   restantes: 0,
@@ -59,4 +59,33 @@ test('sem falha nenhuma: sucesso, sem placeholder vazando', () => {
     'Localização concluída: 4 endereço(s) ganharam ponto · 1 a busca não achou (vão como exceção da cidade, ou se mapeiam em campo). Monte a rota na aba Rotas.',
   );
   assert.doesNotMatch(resumo.texto, /undefined|null|NaN/);
+});
+
+test('fila VAZIA: botão desligado DIZENDO que não há o que localizar', () => {
+  // Sintoma (16/11): romaneio importado com todos os pedidos já com ponto; a
+  // tela mandava "Localize os endereços", o botão estava desligado sem parecer,
+  // e o clique não fazia nada.
+  const vazia = botaoDoLocalizar(0);
+  assert.equal(vazia.habilitado, false);
+  assert.match(vazia.rotulo, /já têm ponto/);
+  assert.match(vazia.dica, /Nada a localizar/);
+  assert.doesNotMatch(vazia.dica, /Localize os endereços/);
+});
+
+test('fila com endereços: botão ligado com a contagem', () => {
+  const b = botaoDoLocalizar(12);
+  assert.equal(b.habilitado, true);
+  assert.match(b.rotulo, /12 sem ponto/);
+});
+
+test('contagem que não veio (API acordando) NÃO desliga o botão', () => {
+  const b = botaoDoLocalizar(null);
+  assert.equal(b.habilitado, true);
+  assert.doesNotMatch(b.rotulo, /sem ponto/);
+});
+
+test('clicou e a fila estava vazia: "nada a localizar", não "0 ganharam ponto"', () => {
+  const r = resumoDaLocalizacao(ANDAMENTO_INICIAL);
+  assert.equal(r.tipo, 'sucesso');
+  assert.match(r.texto, /nada a localizar/);
 });

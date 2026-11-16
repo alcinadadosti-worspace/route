@@ -104,6 +104,14 @@ button.primaria {
   font-weight: 700;
 }
 
+/* Botão desligado tem de PARECER desligado. Sem isto ele ficava idêntico ao
+   ligado, com a mãozinha do cursor — o "Localizar endereços" com a fila vazia
+   era clicado e "não acontecia nada, nem animação". */
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 button:focus-visible {
   outline: 2px solid var(--ambar);
   outline-offset: 2px;
