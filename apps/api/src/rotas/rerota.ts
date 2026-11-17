@@ -51,8 +51,11 @@ export async function recalcularTracado(
   }
 
   // Mesma precedência do app: o pin confirmado em campo vale mais que a
-  // coordenada denormalizada na publicação; sem pin, a da parada.
-  const cliente = await repo.obterCliente(parada.clienteId);
+  // coordenada denormalizada na publicação; sem pin, a da parada. Entrega em
+  // OUTRO local (8.4: o escritório escolheu o endereço de entrega) mira a
+  // parada — a casa da cliente é outro lugar: o pino ficava no trabalho dela
+  // e a linha recalculada terminava na casa, a quilômetros.
+  const cliente = parada.entregaEmOutroLocal ? null : await repo.obterCliente(parada.clienteId);
   const destino = validarGeoPonto(cliente?.coordenada) ?? validarGeoPonto(parada.coordenada);
   if (!destino) return { ok: false, status: 409, erro: 'Parada sem coordenada de destino' };
 

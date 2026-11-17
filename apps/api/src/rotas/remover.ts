@@ -1,5 +1,6 @@
 import { voltaParaAFila, type Pedido, type Rota } from '@rota/shared';
 import { FORMATO_ROTA_ID } from './comum.js';
+import { reconciliarComEntregas } from './reconciliar.js';
 import type { Repositorio } from '../db/repositorio.js';
 
 /**
@@ -69,6 +70,12 @@ async function tentarRemoverPedido(
 
   if (rotaLida) {
     const rotaId = rotaLida;
+    // A confirmação do app que ficou de fora da rota (lote recusado ao voltar
+    // a rede) entra ANTES: parada e pedido diziam "em rota", e o pedido
+    // ENTREGUE era apagado — no cancelado do ERP, com o alerta "avise o
+    // motorista para NÃO entregar" de algo já entregue. Entrando, a conferência
+    // da transação abaixo o vê executado e recusa: é histórico.
+    await reconciliarComEntregas(repo, rotaId);
     const r = await repo.transacaoNaRota<ResultadoRemocao | null>(rotaId, async (rota, ler) => {
       // Relido dentro da transação: uma baixa pode ter chegado depois da
       // primeira leitura.
@@ -162,6 +169,10 @@ export async function removerRota(repo: Repositorio, rotaId: string): Promise<Re
   if (!FORMATO_ROTA_ID.test(rotaId ?? '')) {
     return { ok: false, status: 404, erro: 'Rota não encontrada' };
   }
+  // Confirmação do app fora da rota entra antes (ver removerPedido): sem
+  // isto, desfazer a rota devolvia à montagem um pedido ENTREGUE — e o
+  // caminhão o levava de novo.
+  await reconciliarComEntregas(repo, rotaId);
   const r = await repo.transacaoNaRota<ResultadoRemocao>(rotaId, async (rota, ler) => {
     const recusa = (executadas: number) => ({
       gravar: false as const,

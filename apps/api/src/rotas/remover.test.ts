@@ -96,6 +96,36 @@ async function cenario(statuses: Array<ParadaRota['status']>, comCoordenada = tr
   return repo;
 }
 
+test('confirmação do app fora da rota: nem desfazer a rota nem apagar o pedido ENTREGUE', async () => {
+  // O lote do app (rota + pedido) foi recusado ao voltar a rede; o registro
+  // de entrega entrou. Parada e pedido diziam "em rota": desfazer a rota
+  // devolvia o entregue à montagem, e o cancelado do ERP o apagava.
+  const registro = {
+    pedidoId: 'p1',
+    rotaId: ROTA_ID,
+    clienteId: 'c1',
+    resultado: 'entregue' as const,
+    confirmadaEm: '2026-07-29T10:00:00.000Z',
+    posicaoConfirmacao: null,
+    gravadaPor: 'motorista-1',
+  };
+  const repo = await cenario(['em_rota', 'em_rota']);
+  repo.entregas.push(registro);
+  const desfazer = await removerRota(repo, ROTA_ID);
+  assert.equal(desfazer.ok, false);
+  assert.equal((await repo.obterPedido('p1'))!.status, 'entregue');
+  assert.equal((await repo.obterRota(ROTA_ID))!.paradas[0]!.status, 'entregue');
+
+  const repo2 = await cenario(['em_rota', 'em_rota']);
+  repo2.entregas.push(registro);
+  const apagar = await removerPedido(repo2, 'p1', { motivo: 'cancelado no ERP' });
+  assert.equal(apagar.ok, false);
+  if (!apagar.ok) assert.match(apagar.erro, /já foi executada em campo/);
+  assert.equal((await repo2.obterPedido('p1'))!.status, 'entregue');
+  // O outro pedido, sem registro, continua apagável.
+  assert.ok((await removerPedido(repo2, 'p2')).ok);
+});
+
 test('apagar pedido que está em rota tira a parada da rota junto', async () => {
   const repo = await cenario(['em_rota', 'em_rota', 'em_rota']);
 

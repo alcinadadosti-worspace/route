@@ -125,6 +125,23 @@ test('o destino é o pin do cliente quando ele foi confirmado depois da publica�
   assert.deepEqual(osrm.pontos[0]![1], pinNovo);
 });
 
+test('entrega em OUTRO local (8.4) traça até a parada, não até a casa da cliente', async () => {
+  // O pino do app ficava no trabalho (a parada) e a linha recalculada
+  // terminava na casa, a quilômetros.
+  const repo = await repoComRota([{ ...parada('p1'), entregaEmOutroLocal: true }]);
+  await repo.salvarCliente('cliente-p1', cliente({ lat: -10.1, lng: -36.4 }));
+  const osrm = osrmFake();
+
+  const r = await recalcularTracado(
+    { rotaId: ROTA_ID, pedidoId: 'p1', origem: ORIGEM, uid: 'motorista-1' },
+    repo,
+    osrm,
+  );
+
+  assert.ok(r.ok);
+  assert.deepEqual(osrm.pontos[0]![1], COORD_PARADA);
+});
+
 test('cliente sem coordenada cai na coordenada denormalizada da parada', async () => {
   const repo = await repoComRota([parada('p1')]);
   await repo.salvarCliente('cliente-p1', cliente(null));
