@@ -140,6 +140,25 @@ test('leitura do local: a MAIS RECENTE dentro do teto, não a mais precisa', () 
   assert.equal(leituraParaOLocal([], AGORA, 25), null);
 });
 
+test('leitura no teto que uma mais NOVA desmente não vira o local', () => {
+  // Comprovante aberto no caminhão (±4 m), 150 m a pé até a porta, confirma
+  // embaixo do alpendre (±30 m): o pin ia para o caminhão.
+  const noCaminhao = leitura({ precisaoM: 4, t: AGORA - 60_000, lat: PORTA.lat - 0.00135 });
+  const subindo = leitura({ precisaoM: 30, t: AGORA - 20_000, lat: PORTA.lat - 0.0003 });
+  const naPorta = leitura({ precisaoM: 30, t: AGORA - 2_000 });
+  const escolhida = leituraParaOLocal([noCaminhao, subindo, naPorta], AGORA, 25);
+  assert.equal(escolhida, naPorta);
+  // E a decisão vira "GPS impreciso", não um pin a 150 m.
+  assert.deepEqual(decidir({ leitura: escolhida }), { acao: 'nada', motivo: 'gps-impreciso' });
+  // Leitura nova de rede (±1,5 km) não desmente a boa.
+  const rede = leitura({ precisaoM: 1500, t: AGORA - 500, lat: PORTA.lat + 0.01 });
+  const boa = leitura({ precisaoM: 6, t: AGORA - 10_000 });
+  assert.equal(leituraParaOLocal([boa, rede], AGORA, 25), boa);
+  // Andando até a porta com GPS bom, a da porta vale (é a mais nova no teto).
+  const chegando = leitura({ precisaoM: 12, t: AGORA - 1_000 });
+  assert.equal(leituraParaOLocal([noCaminhao, chegando], AGORA, 25), chegando);
+});
+
 test('parada pede confirmação de local enquanto o local não for mapeado', () => {
   assert.equal(paradaPrecisaConfirmarLocal(false, 'geocodificado'), true);
   assert.equal(paradaPrecisaConfirmarLocal(true, 'aproximado'), true);

@@ -1,8 +1,22 @@
-import { collection, doc, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  waitForPendingWrites,
+  writeBatch,
+} from 'firebase/firestore';
 import type { ExcecaoRota, GeoPonto, LeituraDoLocal, ParadaRota, ResultadoEntrega, Rota } from '@rota/shared';
 import { db } from './firebase';
 import { descartarComprovanteGuardado } from './servicoFotos';
-import type { FalhaDeSincronizacao, TipoDeFalha } from './falhaSync';
+import {
+  falhasDasEnviadas,
+  podarEnviadas,
+  type ConfirmacaoEnviada,
+  type FalhaDeSincronizacao,
+  type TipoDeFalha,
+} from './falhaSync';
 import { aplicarRemendosNaRota, anotarRemendo, type CamposDeCampo, type Remendo } from './remendos';
 import { montarEntrega, resultadoNaRota, PRECISAO_MAXIMA_CONFIRMACAO_M } from './registroEntrega';
 
@@ -34,6 +48,75 @@ function falhou(rotaId: string, tipo: TipoDeFalha, erro: unknown): void {
   // um remendo dela reaplicaria por cima, na próxima escrita, o que foi recusado.
   if (tipo !== 'registro') remendosPorRota.delete(rotaId);
   for (const ouvinte of ouvintesDeFalha) ouvinte({ rotaId, tipo });
+}
+
+const CHAVE_ENVIADAS = 'sync:confirmacoesEnviadas';
+
+function lerEnviadas(): ConfirmacaoEnviada[] {
+  try {
+    const lista = JSON.parse(localStorage.getItem(CHAVE_ENVIADAS) ?? '[]') as unknown;
+    return Array.isArray(lista)
+      ? lista.filter(
+          (e): e is ConfirmacaoEnviada =>
+            !!e && typeof e.rotaId === 'string' && typeof e.pedidoId === 'string' && typeof e.em === 'number',
+        )
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function gravarEnviadas(lista: ConfirmacaoEnviada[]): void {
+  try {
+    localStorage.setItem(CHAVE_ENVIADAS, JSON.stringify(podarEnviadas(lista, Date.now())));
+  } catch {
+    // Sem armazenamento, sobra o aviso pelo `.catch` enquanto a página viver.
+  }
+}
+
+const mesma = (a: ConfirmacaoEnviada, b: ConfirmacaoEnviada) =>
+  a.rotaId === b.rotaId && a.pedidoId === b.pedidoId && a.em === b.em;
+
+function esquecerEnviada(e: ConfirmacaoEnviada): void {
+  gravarEnviadas(lerEnviadas().filter((x) => !mesma(x, e)));
+}
+
+/**
+ * Confere, contra a rota NO SERVIDOR, as confirmações que este aparelho mandou
+ * e que nenhuma página viva acompanhou (ver `falhasDasEnviadas`). Espera a
+ * fila esvaziar — sem rede, espera a rede. Recusa achada vira a mesma faixa (e
+ * a mesma conferência na API) do `.catch` da escrita.
+ */
+export async function conferirConfirmacoesEnviadas(): Promise<void> {
+  const ate = Date.now();
+  try {
+    await waitForPendingWrites(db);
+  } catch {
+    return;
+  }
+  const enviadas = lerEnviadas().filter((e) => e.em <= ate);
+  if (enviadas.length === 0) return;
+  const porRota = new Map<string, ConfirmacaoEnviada[]>();
+  for (const e of enviadas) porRota.set(e.rotaId, [...(porRota.get(e.rotaId) ?? []), e]);
+  const conferidas: ConfirmacaoEnviada[] = [];
+  for (const [rotaId, daRota] of porRota) {
+    let rota: Rota | null;
+    try {
+      const snap = await getDocFromServer(doc(db, 'rotas', rotaId));
+      rota = snap.exists() ? (snap.data() as Rota) : null;
+    } catch (erro) {
+      // Rota apagada: as rules negam a leitura de doc que não existe (não há
+      // `motoristaId` a conferir). Outro erro (rede): confere na próxima vez.
+      if ((erro as { code?: string })?.code !== 'permission-denied') continue;
+      rota = null;
+    }
+    for (const tipo of falhasDasEnviadas(daRota, rota)) {
+      falhou(rotaId, tipo, new Error('recusada pelo servidor — vista na conferência da fila'));
+    }
+    conferidas.push(...daRota);
+  }
+  // Relida: confirmações novas podem ter entrado durante as esperas.
+  gravarEnviadas(lerEnviadas().filter((e) => !conferidas.some((c) => mesma(c, e))));
 }
 
 /**
@@ -143,7 +226,17 @@ export function registrarResultado(
     ...versaoVista(rota),
   });
   batch.update(doc(db, 'pedidos', pedidoId), { status: statusPedido });
-  batch.commit().catch((erro) => falhou(rota.id, 'confirmacao', erro));
+  // Guardada até o servidor responder: se a página morrer antes (WhatsApp do
+  // recibo), a conferência da próxima abertura é que avisa da recusa.
+  const enviada: ConfirmacaoEnviada = { rotaId: rota.id, pedidoId, em: Date.now() };
+  gravarEnviadas([...lerEnviadas(), enviada]);
+  batch.commit().then(
+    () => esquecerEnviada(enviada),
+    (erro) => {
+      esquecerEnviada(enviada);
+      falhou(rota.id, 'confirmacao', erro);
+    },
+  );
 
   const entrega = montarEntrega({
     entregaId: registro.entregaId,

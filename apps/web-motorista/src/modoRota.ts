@@ -1,4 +1,4 @@
-import { normalizar, type ModoDaRota } from '@rota/shared';
+import { normalizar, type ModoDaRota, type UltimaMarcacao } from '@rota/shared';
 
 /**
  * Rota PRÓPRIA ou AUTOMATIZADA — a escolha do motorista, por rota.
@@ -32,6 +32,51 @@ export function gravarModo(rotaId: string, modo: ModoDaRota): void {
   } catch {
     // Sem armazenamento a escolha vale enquanto o app estiver aberto.
   }
+}
+
+const CHAVE_MARCACAO = 'local:ultimaMarcacao';
+
+/**
+ * A última cliente cujo local foi marcado NESTE aparelho — é por ela que a
+ * entrega seguinte pergunta "mesma casa?" (`decidirLocalDaEntrega`). Guardada
+ * fora da memória: o Android mata o PWA ao abrir o WhatsApp do recibo, e na
+ * volta a segunda cliente confirmada do caminhão era marcada no mesmo ponto
+ * sem pergunta nenhuma. Valor velho é inofensivo: a janela é de 3 min.
+ */
+export function lerUltimaMarcacao(): UltimaMarcacao | null {
+  try {
+    const bruto = localStorage.getItem(CHAVE_MARCACAO);
+    if (!bruto) return null;
+    const m = JSON.parse(bruto) as Partial<UltimaMarcacao> | null;
+    if (
+      !m ||
+      typeof m.clienteId !== 'string' ||
+      typeof m.nome !== 'string' ||
+      typeof m.emMs !== 'number' ||
+      typeof m.ponto?.lat !== 'number' ||
+      typeof m.ponto?.lng !== 'number'
+    ) {
+      return null;
+    }
+    return { clienteId: m.clienteId, nome: m.nome, ponto: { lat: m.ponto.lat, lng: m.ponto.lng }, emMs: m.emMs };
+  } catch {
+    return null;
+  }
+}
+
+export function gravarUltimaMarcacao(m: UltimaMarcacao): void {
+  try {
+    localStorage.setItem(CHAVE_MARCACAO, JSON.stringify(m));
+  } catch {
+    // Sem armazenamento, vale o que a tela ainda tem na memória.
+  }
+}
+
+/** A mais nova das duas — a do aparelho pode ter ficado para trás se ele recusou gravar. */
+export function maisRecente(a: UltimaMarcacao | null, b: UltimaMarcacao | null): UltimaMarcacao | null {
+  if (!a) return b;
+  if (!b) return a;
+  return a.emMs >= b.emMs ? a : b;
 }
 
 export interface ParadaBuscavel {

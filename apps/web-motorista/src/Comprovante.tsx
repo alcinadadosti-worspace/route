@@ -32,9 +32,16 @@ export function Comprovante({
    * no fim do dia): pin errado fica gravado para sempre.
    */
   localAConfirmar?: boolean;
-  aoConfirmar: (dados: { recebidoPor: string | null; foto: Blob | null; marcarLocal: boolean }) => void;
+  /** Promessa = a confirmação ainda está correndo (GPS, foto); o botão diz "registrando". */
+  aoConfirmar: (dados: { recebidoPor: string | null; foto: Blob | null; marcarLocal: boolean }) => unknown;
   aoCancelar: () => void;
 }) {
+  /**
+   * Confirmação em curso: até 8 s de GPS. Sem nada na tela, o motorista
+   * achava que o toque não pegou — e o Voltar seguido de outro resultado era
+   * ignorado enquanto a primeira gravava. O Voltar continua valendo: desiste.
+   */
+  const [registrando, setRegistrando] = useState(false);
   const [recebidoPor, setRecebidoPor] = useState('');
   const [marcarLocal, setMarcarLocal] = useState(true);
   const [foto, setFoto] = useState<Blob | null>(null);
@@ -119,16 +126,21 @@ export function Comprovante({
       <div className="comprovante-acoes">
         <button
           className="confirmar"
-          disabled={preparandoFoto}
-          onClick={() =>
-            aoConfirmar({
+          disabled={preparandoFoto || registrando}
+          onClick={() => {
+            const emCurso = aoConfirmar({
               recebidoPor: recebidoPor.trim() || null,
               foto,
               marcarLocal: entregue && localAConfirmar && marcarLocal,
-            })
-          }
+            });
+            if (emCurso instanceof Promise) {
+              setRegistrando(true);
+              const terminou = () => setRegistrando(false);
+              emCurso.then(terminou, terminou);
+            }
+          }}
         >
-          ✔ {entregue ? 'Confirmar entrega' : 'Registrar insucesso'}
+          {registrando ? 'Registrando… (lendo o GPS)' : `✔ ${entregue ? 'Confirmar entrega' : 'Registrar insucesso'}`}
         </button>
         <button onClick={aoCancelar}>Voltar</button>
       </div>

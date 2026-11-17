@@ -87,5 +87,9 @@ navegador estar rodando outra versão — não um bug no código.
 - Toda escrita de `paradas`/`excecoes` pelo app manda de volta a `versaoPainel` que viu; toda
   transação do servidor na rota a avança (`comVersaoDoPainel`). É o que impede a escrita velha da
   fila offline de apagar uma baixa do painel. Escrita nova na rota pelo app: use `versaoVista`.
+- **O Android mata o PWA ao abrir o WhatsApp** (aviso, recibo). Estado do motorista que tem de
+  sobreviver à página vai para `localStorage` (modo da rota, última marcação de local, confirmações
+  enviadas à fila); `.catch` preso a uma escrita offline morre com a página — a recusa que chega
+  depois é vista por `conferirConfirmacoesEnviadas` na abertura do app.
 - O painel lê coleções inteiras. Com volume real de notas isso esgota a cota diária do Firestore
   — paginação é dívida com prazo, não melhoria.

@@ -2,7 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   depoisDaReconciliacao,
+  falhasDasEnviadas,
   juntarFalha,
+  podarEnviadas,
   pedeReconciliacao,
   textoDaFalha,
   type FalhaDeSincronizacao,
@@ -50,4 +52,34 @@ test('a mesma falha repetida aparece uma vez só', () => {
   const uma = juntarFalha([], { rotaId: 'r1', tipo: 'aviso' });
   assert.deepEqual(juntarFalha(uma, { rotaId: 'r1', tipo: 'aviso' }), uma);
   assert.equal(juntarFalha(uma, { rotaId: 'r1', tipo: 'recibo' }).length, 2);
+});
+
+test('conferência da fila na abertura: o que a rota do SERVIDOR diz do que este aparelho mandou', () => {
+  // Sintoma: confirmação feita sem sinal, o WhatsApp do recibo matou o app, e
+  // a recusa ao voltar a rede não avisava nada — os .catch tinham morrido.
+  const rota = {
+    paradas: [
+      { pedidoId: 'p1', status: 'entregue' },
+      { pedidoId: 'p2', status: 'em_rota' },
+    ],
+    excecoes: [{ pedidoId: 'e1', status: 'insucesso' }],
+  };
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p1' }, { pedidoId: 'e1' }], rota), []);
+  // Lote recusado: a parada ficou "em rota" (a API devolve pelo registro).
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p2' }], rota), ['confirmacao']);
+  // Pedido tirado da rota no escritório: o registro foi recusado junto.
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p9' }, { pedidoId: 'p2' }], rota).sort(), ['confirmacao', 'registro']);
+  // Rota desfeita.
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p1' }], null), ['registro']);
+});
+
+test('a lista guardada de confirmações não cresce para sempre', () => {
+  const agora = Date.parse('2026-11-17T12:00:00Z');
+  const velha = { rotaId: 'r', pedidoId: 'a', em: agora - 8 * 86_400_000 };
+  const nova = { rotaId: 'r', pedidoId: 'b', em: agora - 60_000 };
+  assert.deepEqual(podarEnviadas([velha, nova], agora), [nova]);
+  const muitas = Array.from({ length: 350 }, (_, i) => ({ rotaId: 'r', pedidoId: String(i), em: agora }));
+  const podadas = podarEnviadas(muitas, agora);
+  assert.equal(podadas.length, 300);
+  assert.equal(podadas.at(-1)!.pedidoId, '349');
 });

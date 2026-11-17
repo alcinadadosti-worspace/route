@@ -68,3 +68,45 @@ export function depoisDaReconciliacao(
   if (!(aplicadas > 0)) return falhas;
   return falhas.filter((f) => !(f.rotaId === rotaId && f.tipo === 'confirmacao'));
 }
+
+/** Confirmação mandada à fila offline, guardada no aparelho até ser conferida. */
+export interface ConfirmacaoEnviada {
+  rotaId: string;
+  pedidoId: string;
+  /** Quando foi para a fila (ms). */
+  em: number;
+}
+
+/**
+ * O que a rota NO SERVIDOR diz das confirmações mandadas por este aparelho,
+ * depois que a fila esvaziou.
+ *
+ * O aviso de recusa nascia só no `.catch` preso à escrita — e o Android mata o
+ * PWA ao abrir o WhatsApp do recibo. A fila sobrevive (IndexedDB) e sobe
+ * quando a rede volta, mas os `.catch` da página antiga morreram: a recusa não
+ * avisava nada, ninguém pedia a conferência, e o cartão voltava para "A
+ * entregar" sem explicação. Por isto a conferência na abertura do app.
+ *
+ * - parada ainda "em rota" → o lote foi recusado ('confirmacao'; o registro
+ *   de entrega pode tê-la e a API a devolve);
+ * - parada fora da rota, ou a rota sumiu → o pedido saiu da rota ou foi
+ *   apagado, e o registro foi recusado junto ('registro').
+ */
+export function falhasDasEnviadas(
+  enviadas: Array<Pick<ConfirmacaoEnviada, 'pedidoId'>>,
+  rota: { paradas: Array<{ pedidoId: string; status: string }>; excecoes?: Array<{ pedidoId: string; status: string }> } | null,
+): TipoDeFalha[] {
+  const todas = rota ? [...rota.paradas, ...(rota.excecoes ?? [])] : [];
+  const tipos = new Set<TipoDeFalha>();
+  for (const e of enviadas) {
+    const parada = todas.find((p) => p.pedidoId === e.pedidoId);
+    if (!parada) tipos.add('registro');
+    else if (parada.status === 'em_rota') tipos.add('confirmacao');
+  }
+  return [...tipos];
+}
+
+/** A lista guardada fica curta: uma semana, no máximo 300 — o resto é lixo. */
+export function podarEnviadas(enviadas: ConfirmacaoEnviada[], agoraMs: number): ConfirmacaoEnviada[] {
+  return enviadas.filter((e) => agoraMs - e.em < 7 * 86_400_000).slice(-300);
+}

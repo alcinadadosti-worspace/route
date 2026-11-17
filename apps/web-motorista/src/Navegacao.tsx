@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StyleSpecification } from 'maplibre-gl';
+import { gravarUltimaMarcacao } from './modoRota';
 import {
   decodificarPolyline,
   distanciaAoTracadoEmMetros,
@@ -64,6 +65,7 @@ export function Navegacao({
   parametros,
   parametrosAviso,
   aoResolver,
+  aoCancelarConfirmacao,
   aoFechar,
   outrasParadas,
   aoTrocarParada,
@@ -80,6 +82,8 @@ export function Navegacao({
    * da navegação (raro): força o MapaNavegacao a remontar com o mapa offline
    * em vez de ficar preso no basemap online que falha ao sair do sinal. */
   estiloKey: string;
+  /** Voltar do comprovante com a confirmação ainda esperando o GPS: desiste dela. */
+  aoCancelarConfirmacao?: (pedidoId: string) => void;
   aoResolver: (
     pedidoId: string,
     resultado: ResultadoEntrega,
@@ -232,6 +236,10 @@ export function Navegacao({
    * (o pin é dele, e não se mexe mais sozinho). */
   const [precisaoDoPin, setPrecisaoDoPin] = useState<number | null>(null);
   const [pinConfirmado, setPinConfirmado] = useState(false);
+  /** Tocou "não achei a casa": esta parada não marca local nenhum — nem pelo
+   * pin, nem pela entrega (o comprovante vinha com "estou na porta" marcado e
+   * gravava como verdade o ponto da estrada onde ele entregou à vizinha). */
+  const [seguiuSemMarcar, setSeguiuSemMarcar] = useState(false);
   const ajustandoPin = chegou && precisaMapear && !pinConfirmado;
   // A sugestão SEGUE a melhor leitura até ter uma boa (≤ `precisaoMaximaM`),
   // e aí congela — não pode perseguir o jitter enquanto o motorista mira o
@@ -367,18 +375,26 @@ export function Navegacao({
 
   function confirmarPinAqui() {
     confirmarPin(parada.clienteId, pinNoMapa, uid, pontoDoEnderecoAntes(cliente));
+    // A entrega seguinte perto daqui pergunta "mesma casa?" também por este pin.
+    gravarUltimaMarcacao({ clienteId: parada.clienteId, nome: parada.nome, ponto: pinNoMapa, emMs: Date.now() });
     encerrarGravacao(true);
     setPinConfirmado(true);
   }
 
   /**
-   * Saída SEMPRE à mão: sem GPS, ou porque não achou a casa ("não localizado")
-   * ou a cliente não estava. Confirmar o pin aqui gravaria como verdade um ponto
-   * que não é a casa dela — e o app nunca mais pediria para mapear. Sem pin, o
-   * local continua a confirmar e é pedido de novo na próxima visita.
+   * Saída SEMPRE à mão: sem GPS, ou porque não achou a casa ("não localizado").
+   * Confirmar o pin aqui gravaria como verdade um ponto que não é a casa dela —
+   * e o app nunca mais pediria para mapear. Sem pin, o local continua a
+   * confirmar e é pedido de novo na próxima visita.
+   *
+   * O caminho gravado vai FORA: é o rastro de quem não achou a casa, e salvo
+   * ele virava a trilha ativa da cliente ("TRECHO APRENDIDO — SIGA A TRILHA"
+   * pela estrada errada, desativando a boa). E a entrega que vier depois não
+   * marca o local (ver `seguiuSemMarcar`).
    */
   function seguirSemPin() {
-    encerrarGravacao(true);
+    encerrarGravacao(false);
+    setSeguiuSemMarcar(true);
     setPinConfirmado(true);
   }
 
@@ -622,10 +638,12 @@ export function Navegacao({
                   </p>
                 )}
                 <button className="confirmar" onClick={confirmarPinAqui}>
-                  📍 Estou na porta dela — confirmar o pin
+                  📍 Estou na porta dela — confirmar o pin (mesmo que ela não esteja)
                 </button>
+                {/* Na porta certa com a cliente ausente, o pin vale: é o
+                    botão de cima. Este é só para quem não achou a casa. */}
                 <button className="insucesso-botao" onClick={seguirSemPin}>
-                  Não achei a casa / ela não está — seguir sem marcar
+                  Não achei a casa — seguir sem marcar
                 </button>
               </>
             ) : (
@@ -691,11 +709,14 @@ export function Navegacao({
                 resultado={comprovanteAtual}
                 nomeCliente={parada.nome}
                 // O local ainda a confirmar é marcado pela entrega, como na lista.
-                localAConfirmar={precisaConfirmar}
+                localAConfirmar={precisaConfirmar && !seguiuSemMarcar}
                 aoConfirmar={({ recebidoPor, foto, marcarLocal }) =>
-                  void resolver(comprovanteAtual, { recebidoPor, foto, marcarLocal })
+                  resolver(comprovanteAtual, { recebidoPor, foto, marcarLocal })
                 }
-                aoCancelar={() => setComprovanteDe(null)}
+                aoCancelar={() => {
+                  aoCancelarConfirmacao?.(parada.pedidoId);
+                  setComprovanteDe(null);
+                }}
               />
             )}
           </div>

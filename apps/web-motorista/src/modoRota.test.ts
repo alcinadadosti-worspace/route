@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buscarParadas } from './modoRota.js';
+import { buscarParadas, gravarUltimaMarcacao, lerUltimaMarcacao, maisRecente } from './modoRota.js';
 
 // Nomes e ruas inventados.
 const paradas = [
@@ -30,4 +30,40 @@ test('número do pedido, da nota e da parada — com ou sem o zero do papel', ()
   assert.deepEqual(nomes(buscarParadas(paradas, 'e1')), ['JOANA PEREIRA']);
   // Pedaço do pedido também acha (o motorista lê os últimos dígitos da caixa).
   assert.deepEqual(nomes(buscarParadas(paradas, '1218')), ['MARIA DO']);
+});
+
+test('a última marcação sobrevive à página (o Android mata o app no WhatsApp)', () => {
+  // localStorage de mentira: o Node não tem um.
+  const guardado = new Map<string, string>();
+  const g = globalThis as { localStorage?: unknown };
+  const antes = g.localStorage;
+  g.localStorage = {
+    getItem: (k: string) => guardado.get(k) ?? null,
+    setItem: (k: string, v: string) => void guardado.set(k, v),
+  };
+  try {
+    assert.equal(lerUltimaMarcacao(), null);
+    const m = { clienteId: 'c1', nome: 'MARIA', ponto: { lat: -9.41, lng: -36.63 }, emMs: 1000 };
+    gravarUltimaMarcacao(m);
+    assert.deepEqual(lerUltimaMarcacao(), m);
+    // Lixo no armazenamento não vira marcação.
+    guardado.set('local:ultimaMarcacao', '{"clienteId":"c1"}');
+    assert.equal(lerUltimaMarcacao(), null);
+    guardado.set('local:ultimaMarcacao', 'não é json');
+    assert.equal(lerUltimaMarcacao(), null);
+  } finally {
+    g.localStorage = antes;
+  }
+  // Sem armazenamento nenhum: não estoura.
+  assert.equal(lerUltimaMarcacao(), null);
+});
+
+test('entre a do aparelho e a da memória, vale a mais nova', () => {
+  const a = { clienteId: 'a', nome: 'A', ponto: { lat: 0, lng: 0 }, emMs: 10 };
+  const b = { ...a, clienteId: 'b', emMs: 20 };
+  assert.equal(maisRecente(a, b), b);
+  assert.equal(maisRecente(b, a), b);
+  assert.equal(maisRecente(null, a), a);
+  assert.equal(maisRecente(a, null), a);
+  assert.equal(maisRecente(null, null), null);
 });

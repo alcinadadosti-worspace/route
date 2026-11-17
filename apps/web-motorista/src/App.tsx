@@ -42,6 +42,7 @@ import { estiloMapa, type Tema } from './estiloMapa';
 import { tipoDeRede } from './mapaOffline';
 import {
   aoFalharSincronizacao,
+  conferirConfirmacoesEnviadas,
   efetivasDaRota,
   fecharRota,
   leituraAtual,
@@ -60,7 +61,7 @@ import {
   type AbaRota,
 } from './rotaAtiva';
 import { confirmarPin, dispararProcessamento, ordemSugerida, reconciliarRota } from './servicoMapeamento';
-import { buscarParadas, gravarModo, lerModo } from './modoRota';
+import { buscarParadas, gravarModo, gravarUltimaMarcacao, lerModo, lerUltimaMarcacao, maisRecente } from './modoRota';
 import {
   descartarComprovanteGuardado,
   guardarComprovante,
@@ -257,6 +258,16 @@ export function App() {
       }),
     [],
   );
+  // Recusa de escrita feita por uma página que já morreu (o Android a mata ao
+  // abrir o WhatsApp do recibo): confere na abertura e a cada volta da rede.
+  // O que achar chega pelo mesmo ouvinte acima. Depois dele: o ouvinte já
+  // está inscrito quando a primeira conferência termina.
+  useEffect(() => {
+    const conferir = () => void conferirConfirmacoesEnviadas();
+    conferir();
+    window.addEventListener('online', conferir);
+    return () => window.removeEventListener('online', conferir);
+  }, []);
   /** A foto do comprovante não foi guardada e a entrega seguiu sem ela. */
   const [fotoNaoGuardada, setFotoNaoGuardada] = useState(false);
   /** O Firestore caiu para cache em memória (ver `cacheOffline.ts`). */
@@ -434,7 +445,8 @@ export function App() {
   const [busca, setBusca] = useState('');
   /** O que a última entrega ensinou ao app — o motorista dispensa. */
   const [avisoLocal, setAvisoLocal] = useState<AvisoLocal | null>(null);
-  /** A última cliente cujo local foi marcado neste aparelho (`decidirLocalDaEntrega`). */
+  /** A última cliente cujo local foi marcado neste aparelho (`decidirLocalDaEntrega`).
+   * A memória é o reserva de quando o aparelho não guarda (ver `lerUltimaMarcacao`). */
   const ultimaMarcacaoRef = useRef<UltimaMarcacao | null>(null);
 
   /**
@@ -475,6 +487,17 @@ export function App() {
     setErroOrdem(null);
     setParadaFocada(null);
   }
+  // Ordem, foco e busca são da rota que estava na tela. Trocando de rota (abas,
+  // seletor), a ordem "por estrada" da outra não casava com nenhum id: a lista
+  // saía na ordem publicada com o rótulo "Ordem por distância de estrada" e
+  // "PRÓXIMA" numa parada a 100 km.
+  useEffect(() => {
+    setPorProximidade(false);
+    setOrdemEstrada(null);
+    setErroOrdem(null);
+    setParadaFocada(null);
+    setBusca('');
+  }, [rota?.id]);
 
   /**
    * Fechar é decisão dele, a qualquer momento — mas com o número na frente:
@@ -515,8 +538,18 @@ export function App() {
    * entrega quando o GPS falha — sem posição, segue sem pergunta.
    */
   const LIMIAR_GUARDA_M = 250;
-  /** Confirmações em andamento — o await do GPS abre janela para toque duplo. */
-  const confirmandoRef = useRef<Set<string>>(new Set());
+  /**
+   * Confirmações em andamento, por parada — o await do GPS (até 8 s) abre
+   * janela para toque duplo. `cancelada` é o Voltar do comprovante nessa
+   * janela: antes ele só fechava a tela, a recusa que o motorista registrava
+   * em seguida era ignorada calada, e segundos depois gravava-se ENTREGUE no
+   * registro imutável (e o local da cliente era marcado).
+   */
+  const confirmandoRef = useRef<Map<string, { cancelada: boolean; fim: Promise<void> }>>(new Map());
+  function cancelarConfirmacao(pedidoId: string) {
+    const emCurso = confirmandoRef.current.get(pedidoId);
+    if (emCurso) emCurso.cancelada = true;
+  }
 
   /**
    * Devolve SE o resultado foi registrado. O retorno existe para a navegação:
@@ -545,8 +578,18 @@ export function App() {
       window.alert(AVISO_ROTA_FECHADA);
       return false;
     }
-    if (confirmandoRef.current.has(pedidoId)) return false;
-    confirmandoRef.current.add(pedidoId);
+    const anterior = confirmandoRef.current.get(pedidoId);
+    if (anterior) {
+      // Toque duplo na MESMA confirmação: ignora (o comprovante diz "registrando").
+      if (!anterior.cancelada) return false;
+      // Voltou atrás no meio e escolheu outro resultado: a anterior termina
+      // sem gravar, e esta espera por ela.
+      await anterior.fim;
+      if (confirmandoRef.current.has(pedidoId)) return false;
+    }
+    let terminar!: () => void;
+    const confirmacao = { cancelada: false, fim: new Promise<void>((r) => (terminar = r)) };
+    confirmandoRef.current.set(pedidoId, confirmacao);
     const entregaId = novoIdDeEntrega();
     // A foto vai para a fila do aparelho JÁ, em paralelo com o GPS da guarda —
     // a espera dela some dentro da do GPS. O registro só leva o caminho se ela
@@ -583,6 +626,8 @@ export function App() {
         // novo DEPOIS de gravar a rota (até 8 s), e o app morto nessa janela —
         // o Android mata o PWA ao abrir o WhatsApp do recibo — perdia o registro.
         posicao = posicaoDaLeitura(lida) ?? posicao;
+        // Desistiu enquanto o GPS respondia: nem a pergunta da guarda aparece.
+        if (confirmacao.cancelada) return false;
       }
       if (pinConfiavel) {
         // Pin confirmado em campo manda sobre a coordenada da publicação — a
@@ -614,6 +659,7 @@ export function App() {
       // Estourado o prazo, a entrega segue SEM foto e o motorista é avisado:
       // travar a confirmação na porta por causa da foto é pior.
       const fotoGuardada = gravandoFoto ? await comPrazo(gravandoFoto, PRAZO_FOTO_MS) : false;
+      if (confirmacao.cancelada) return false;
       // Relida DEPOIS das esperas: confirmações dentro dessa janela partiam do
       // mesmo array e a segunda desfazia a primeira. A tela pode ainda não ter
       // a confirmação de agora há pouco — `efetivasDaRota` tem.
@@ -660,6 +706,7 @@ export function App() {
       return true;
     } finally {
       confirmandoRef.current.delete(pedidoId);
+      terminar();
       // Foto guardada sem registro que a aponte (guarda cancelada, prazo
       // estourado, parada já resolvida) sai da fila — senão subia órfã. Se a
       // gravação ainda não terminou, o descarte roda depois dela.
@@ -701,7 +748,7 @@ export function App() {
       leitura,
       agoraMs,
       precisaoMaximaM: parametrosTrilha.precisaoMaximaM,
-      ultimaMarcacao: ultimaMarcacaoRef.current,
+      ultimaMarcacao: maisRecente(lerUltimaMarcacao(), ultimaMarcacaoRef.current),
     });
     if (decisao.acao === 'marcar' || decisao.acao === 'perguntar') {
       // Mesmo ponto da cliente anterior, há pouco: mesma casa (mãe e filha),
@@ -721,6 +768,7 @@ export function App() {
       }
       confirmarPin(e.clienteId, decisao.ponto, uid, decisao.pontoDoEndereco);
       ultimaMarcacaoRef.current = { clienteId: e.clienteId, nome: e.nome, ponto: decisao.ponto, emMs: agoraMs };
+      gravarUltimaMarcacao(ultimaMarcacaoRef.current);
       setAvisoLocal({
         tipo: 'marcado',
         nome: e.nome,
@@ -967,6 +1015,7 @@ export function App() {
         parametrosAviso={parametrosAviso}
         outrasParadas={outrasParadas}
         aoTrocarParada={setNavegandoPara}
+        aoCancelarConfirmacao={cancelarConfirmacao}
         aoResolver={(pedidoId, resultado, comprovante, leituraDaTela) =>
           resolver(pedidoId, resultado, comprovante ?? {}, leituraDaTela ?? null)
         }
@@ -1552,7 +1601,10 @@ export function App() {
                   aoConfirmar={({ recebidoPor, foto, marcarLocal }) =>
                     resolver(p.pedidoId, comprovanteAtual.resultado, { recebidoPor, foto, marcarLocal })
                   }
-                  aoCancelar={() => setComprovanteDe(null)}
+                  aoCancelar={() => {
+                    if (p.pedidoId) cancelarConfirmacao(p.pedidoId);
+                    setComprovanteDe(null);
+                  }}
                 />
               )}
             </div>

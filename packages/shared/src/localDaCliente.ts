@@ -213,6 +213,14 @@ function leituraUtil(l: LeituraDoLocal | null, agoraMs: number): LeituraDoLocal 
  *
  * Nenhuma dentro do teto → a mais recente válida, para quem decide dizer
  * "GPS impreciso" em vez de "sem GPS".
+ *
+ * A leitura no teto que uma leitura MAIS NOVA desmente também não vale: o
+ * comprovante aberto no caminhão (±4 m), ele sobe 150 m a pé e confirma
+ * embaixo do alpendre (±30 m, fora do teto) — "a mais recente no teto" era a
+ * do caminhão, e o local da cliente ia para 150 m abaixo, com duas leituras
+ * novas dizendo que ele não estava lá. Desmente quem está mais longe dela do
+ * que as duas precisões somadas; leitura de rede (centenas de metros) não
+ * desmente nada.
  */
 export function leituraParaOLocal<L extends LeituraDoLocal>(
   candidatas: Array<L | null | undefined>,
@@ -222,7 +230,14 @@ export function leituraParaOLocal<L extends LeituraDoLocal>(
   const validas = candidatas
     .filter((l): l is L => !!l && leituraUtil(l, agoraMs) !== null)
     .sort((a, b) => b.t - a.t);
-  return validas.find((l) => l.precisaoM <= precisaoMaximaM) ?? validas[0] ?? null;
+  const desmentida = (l: L) =>
+    validas.some(
+      (n) =>
+        n.t > l.t &&
+        n.precisaoM <= 4 * precisaoMaximaM &&
+        distanciaEmMetros(l, n) > l.precisaoM + n.precisaoM,
+    );
+  return validas.find((l) => l.precisaoM <= precisaoMaximaM && !desmentida(l)) ?? validas[0] ?? null;
 }
 
 /**
