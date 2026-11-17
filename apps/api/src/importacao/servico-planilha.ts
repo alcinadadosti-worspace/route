@@ -121,11 +121,15 @@ export async function importarLinhas(
   relatorio: RelatorioImportacao,
   opcoes: { clientesExistentes?: Array<{ id: string } & Cliente> } = {},
 ): Promise<void> {
-  // Três consultas para a remessa inteira, em vez de duas por linha.
+  // Pedidos e cancelados: só os códigos DESTAS linhas. Ler a coleção inteira
+  // (que só cresce: cada entrega fica) para conferir um romaneio de 40 linhas
+  // — ou UM pedido digitado — custava o histórico todo a cada importação. Os
+  // clientes continuam inteiros: o ponto repetido é procurado entre todos.
+  const codigos = linhas.flatMap((l) => [l.codigoPedido, ...(l.codigoExterno ? [l.codigoExterno] : [])]);
   const [chaves, clientesExistentes, cancelados] = await Promise.all([
-    repo.chavesDePedidos(),
+    repo.chavesDosCodigos(codigos),
     opcoes.clientesExistentes ?? repo.listarClientes(),
-    repo.idsDeCancelados(),
+    repo.canceladosEntre(codigos),
   ]);
   /** Id do pedido que já existe para este código: o da própria planilha, ou o
    * do XML do mesmo pedido (id = chave de 44 dígitos, `numeroPedido` = código). */

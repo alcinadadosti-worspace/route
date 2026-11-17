@@ -28,6 +28,7 @@ import {
 import {
   apagarPedido,
   apagarRota,
+  buscarPedidosPorCodigo,
   darBaixa,
   listarCds,
   listarClientes,
@@ -185,7 +186,7 @@ export function Rotas() {
         if (rota && confirmacoesForaDaRota(rota, porPedido) > 0) {
           reconciliarRota(rotaAberta)
             .then(({ aplicadas }) => {
-              if (ativo && aplicadas > 0) carregar();
+              if (ativo && aplicadas > 0) carregar(false);
             })
             .catch(() => undefined);
         }
@@ -215,21 +216,44 @@ export function Rotas() {
    */
   const [erroCarga, setErroCarga] = useState<string | null>(null);
 
-  function carregar() {
+  /** A tela já tem clientes, CDs e usuários de uma leitura completa. */
+  const completaRef = useRef(false);
+  /**
+   * `tudo = false` depois de uma ação na tela (baixa, publicar, apagar,
+   * desfazer): elas mexem em pedidos e rotas, não em clientes, CDs ou
+   * usuários — e reler os ~1.200 clientes a cada clique era o grosso das
+   * leituras do painel. A primeira leitura e o "Atualizar" leem tudo.
+   *
+   * Os pedidos são só os ATIVOS: o entregue é histórico (94% da coleção em
+   * 17/11/2026, e cresce a cada entrega); a lupa busca o histórico no
+   * servidor quando precisa (`buscarPedidosPorCodigo`).
+   */
+  function carregar(tudo = true) {
     const vez = leituras.sair();
-    Promise.all([listarPedidos(), listarCds(), listarUsuarios(), listarRotas(), listarClientes()])
-      .then(([ps, c, us, rs, cls]) => {
+    // Leitura parcial antes de alguma completa ter entrado não tem com o que se
+    // juntar: vira completa.
+    const completa = tudo || !completaRef.current;
+    Promise.all([
+      listarPedidos('ativos'),
+      listarRotas(),
+      completa ? Promise.all([listarCds(), listarUsuarios(), listarClientes()]) : null,
+    ])
+      .then(([ps, rs, resto]) => {
         if (!leituras.aplicar(vez)) return;
         setPedidos(ps);
-        setClientes(Object.fromEntries(cls.map((cl) => [cl.id, cl])));
-        setCds(c);
-        setCdId((atual) => atual || (Object.keys(c)[0] ?? ''));
-        // TODOS ficam guardados para dar nome às rotas antigas: filtrar aqui
-        // fazia a rota de um motorista desativado exibir o uid cru para sempre.
-        setUsuarios(us);
-        setMotoristaId((atual) => atual || motoristasParaRota(us)[0]?.id || '');
         setRotas(rs);
-        setCarregado(true);
+        if (resto) {
+          const [c, us, cls] = resto;
+          setClientes(Object.fromEntries(cls.map((cl) => [cl.id, cl])));
+          setCds(c);
+          setCdId((atual) => atual || (Object.keys(c)[0] ?? ''));
+          // TODOS ficam guardados para dar nome às rotas antigas: filtrar aqui
+          // fazia a rota de um motorista desativado exibir o uid cru para sempre.
+          setUsuarios(us);
+          setMotoristaId((atual) => atual || motoristasParaRota(us)[0]?.id || '');
+          completaRef.current = true;
+          setCarregado(true);
+        }
         setErroCarga(null);
       })
       .catch((e) => {
@@ -237,7 +261,7 @@ export function Rotas() {
       });
   }
 
-  useEffect(carregar, []);
+  useEffect(() => carregar(), []);
   // A biblioteca do PDF desce AGORA, não no clique: depois de um deploy, o
   // arquivo dela com o nome antigo some do servidor, e o painel que já estava
   // aberto falhava no "Publicar e baixar PDF" — com a rota já publicada.
@@ -354,7 +378,7 @@ export function Rotas() {
             );
           });
           if (divergente) {
-            carregar();
+            carregar(false);
             return;
           }
           setRotas((atuais) => {
@@ -419,7 +443,7 @@ export function Rotas() {
     () => prontos.filter((p) => casaBusca(p, clientes[p.clienteId]?.nome ?? '', buscaMontagem)),
     [prontos, clientes, buscaMontagem],
   );
-  const encontradosForaDosProntos = useMemo(
+  const encontradosNosAtivos = useMemo(
     () =>
       buscaMontagem.trim()
         ? pedidos.filter(
@@ -427,6 +451,33 @@ export function Rotas() {
           )
         : [],
     [pedidos, clientes, buscaMontagem],
+  );
+  /**
+   * A tela só carrega os pedidos ATIVOS: o já entregue procurado na lupa não
+   * aparecia, e "cadê o pedido?" ficava sem resposta. Sem achado na tela, um
+   * número ou código vai ao servidor (consulta exata, poucas leituras). Nome
+   * não: no histórico, exigiria ler a coleção inteira.
+   */
+  const [achadosNoHistorico, setAchadosNoHistorico] = useState<Array<{ id: string } & Pedido>>([]);
+  const semAchadoNaTela = prontosVisiveis.length === 0 && encontradosNosAtivos.length === 0;
+  useEffect(() => {
+    setAchadosNoHistorico([]);
+    const termo = buscaMontagem.trim();
+    if (!semAchadoNaTela || !/^[A-Za-z0-9-]{4,64}$/.test(termo) || !/\d/.test(termo)) return;
+    let vivo = true;
+    const espera = setTimeout(() => {
+      buscarPedidosPorCodigo(termo)
+        .then((ps) => vivo && setAchadosNoHistorico(ps.filter((p) => p.status === 'entregue')))
+        .catch(() => undefined);
+    }, 500);
+    return () => {
+      vivo = false;
+      clearTimeout(espera);
+    };
+  }, [buscaMontagem, semAchadoNaTela]);
+  const encontradosForaDosProntos = useMemo(
+    () => [...encontradosNosAtivos, ...achadosNoHistorico.filter((h) => !encontradosNosAtivos.some((p) => p.id === h.id))],
+    [encontradosNosAtivos, achadosNoHistorico],
   );
   // Selecionado que a busca esconde continua na rota — dizer, senão ele vai
   // junto sem ninguém lembrar dele.
@@ -612,7 +663,7 @@ export function Rotas() {
           `Rota ${r.id} desfeita. Os ${total} pedido(s) dela voltaram para a lista de ` +
           'Montagem de rota, disponíveis para montar outra.',
       });
-      carregar();
+      carregar(false);
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Falha ao desfazer a rota');
     } finally {
@@ -643,7 +694,7 @@ export function Rotas() {
     setTrabalhando(p.id);
     try {
       await apagarPedido(p.id);
-      carregar();
+      carregar(false);
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Falha ao apagar');
     } finally {
@@ -684,7 +735,7 @@ export function Rotas() {
     } else {
       setAviso({ onde: 'montagem', texto: `${alvos.length} pedido(s) apagado(s) da montagem.` });
     }
-    carregar();
+    carregar(false);
   }
 
   function alternarExcecao(id: string) {
@@ -723,7 +774,7 @@ export function Rotas() {
         const observacao = await trocarObservacaoDaRota(r.id, texto);
         setRotas((atuais) => atuais.map((x) => (x.id === r.id ? comObservacao(x, observacao) : x)));
         largarRascunho();
-        carregar();
+        carregar(false);
       } catch (e) {
         aviso =
           `O PDF saiu com a observação, mas ela não foi salva na rota${e instanceof Error ? ` (${e.message.replace(/\.$/, '')})` : ''}. ` +
@@ -827,14 +878,14 @@ export function Rotas() {
             : '.'),
       });
       // Os devolvidos reaparecem na montagem: recarregar a lista de pedidos.
-      carregar();
+      carregar(false);
     } catch (e) {
       const mensagem = e instanceof Error ? e.message : 'Falha ao registrar a baixa';
       setErroBaixa(mensagem);
       // Recusa por tela velha (a confirmação do app entrou agora, a parada saiu
       // da rota): a rota já mudou no servidor — trazê-la tira as marcas que
       // não valem mais e deixa registrar o resto.
-      if (/atualize a tela/i.test(mensagem)) carregar();
+      if (/atualize a tela/i.test(mensagem)) carregar(false);
     } finally {
       setBaixando(false);
     }
@@ -902,7 +953,7 @@ export function Rotas() {
       setPrevia(null);
       setSelecionados(new Set());
       setExcecoesDesmarcadas(new Set());
-      carregar();
+      carregar(false);
       if (comPdf) {
         try {
           await baixarPdfRoteiro(
@@ -939,7 +990,7 @@ export function Rotas() {
       <section className="cartao">
         <div className="cabecalho-secao">
           <h2>Acompanhamento do dia</h2>
-          <button onClick={carregar}>Atualizar</button>
+          <button onClick={() => carregar()}>Atualizar</button>
         </div>
         {aviso?.onde === 'acompanhamento' && <div className="alerta">{aviso.texto}</div>}
         {/* Rota em papel não fecha sozinha: sem a baixa, os pedidos dela ficam
@@ -1477,7 +1528,8 @@ export function Rotas() {
           </div>
         )}
 
-        {pedidos.length > 0 && (
+        {/* Mesmo sem pedido ativo: a lupa também acha o já entregue. */}
+        {carregado && (
           <CampoBusca
             valor={buscaMontagem}
             aoMudar={setBuscaMontagem}

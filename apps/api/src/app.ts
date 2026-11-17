@@ -303,7 +303,31 @@ export async function criarApp({
     return vez;
   });
 
-  app.get('/api/pedidos', { config: { papeis: ESCRITORIO } }, async () => repo.listarPedidos());
+  // `?escopo=ativos`: sem os ENTREGUES — o histórico que a montagem de rota e
+  // a fila não usam, e que cresce a cada entrega. Sem escopo, tudo (a aba
+  // Pedidos e a de Romaneios mostram o histórico).
+  app.get('/api/pedidos', { config: { papeis: ESCRITORIO } }, async (req) => {
+    const { escopo } = req.query as { escopo?: string };
+    return escopo === 'ativos' ? repo.pedidosAtivos() : repo.listarPedidos();
+  });
+
+  // Busca exata no histórico (nº do pedido, da nota, do romaneio, código do
+  // site): a montagem só carrega os ativos e, sem isto, o pedido já entregue
+  // procurado na lupa simplesmente não aparecia.
+  app.get('/api/pedidos/busca', { config: { papeis: ESCRITORIO } }, async (req, reply) => {
+    const termo = String((req.query as { termo?: string }).termo ?? '').trim();
+    // Vira id de documento numa das consultas: barra e vazio quebram o Firestore.
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(termo)) return reply.code(400).send({ erro: 'Busca por número ou código' });
+    return repo.pedidosPorCodigo(termo);
+  });
+
+  // A aba Decisões: os pedidos esperando decisão e SÓ os clientes deles. Ela
+  // lia as duas coleções inteiras para mostrar, quase sempre, nenhum cartão.
+  app.get('/api/decisoes', { config: { papeis: ESCRITORIO } }, async () => {
+    const pedidos = await repo.pedidosComStatus('pendente_de_decisao');
+    const clientes = await repo.clientesPorIds([...new Set(pedidos.map((p) => p.clienteId))]);
+    return { pedidos, clientes };
+  });
 
   // O número no ícone da aba Decisões: pedidos esperando o Admin Estoque (o
   // endereço mudou num cliente que já tinha ponto; rota ou retirada a

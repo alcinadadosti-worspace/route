@@ -91,5 +91,7 @@ navegador estar rodando outra versão — não um bug no código.
   sobreviver à página vai para `localStorage` (modo da rota, última marcação de local, confirmações
   enviadas à fila); `.catch` preso a uma escrita offline morre com a página — a recusa que chega
   depois é vista por `conferirConfirmacoesEnviadas` na abertura do app.
-- O painel lê coleções inteiras. Com volume real de notas isso esgota a cota diária do Firestore
-  — paginação é dívida com prazo, não melhoria.
+- Leitura do Firestore é cobrada por DOCUMENTO, e `pedidos` só cresce (cada entrega fica). A
+  montagem (aba Rotas) lê só os pedidos ativos (`?escopo=ativos`) e, depois de uma ação, só pedidos
+  e rotas; a aba Decisões, só o pendente; a importação, só os códigos das linhas. As abas Pedidos,
+  Clientes e Romaneios ainda leem tudo — paginação ali é dívida com prazo, não melhoria.

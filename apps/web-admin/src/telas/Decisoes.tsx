@@ -7,8 +7,7 @@ import {
   decidirEnderecoEntrega,
   decidirModoEntrega,
   decidirMudancaEndereco,
-  listarClientes,
-  listarPedidos,
+  obterDecisoes,
 } from '../api';
 import { MapaDecisao } from '../MapaDecisao';
 import { criarOrdemDasLeituras } from '../ordemDasLeituras';
@@ -44,8 +43,10 @@ export function Decisoes() {
 
   function carregar() {
     const vez = leituras.sair();
-    Promise.all([listarPedidos(), listarClientes()])
-      .then(([ps, cs]) => {
+    // Só o que espera decisão, e os clientes disso: lia as duas coleções
+    // inteiras (~1.800 documentos) para mostrar, quase sempre, nada.
+    obterDecisoes()
+      .then(({ pedidos: ps, clientes: cs }) => {
         if (!leituras.aplicar(vez)) return;
         setPedidos(ps);
         setClientes(Object.fromEntries(cs.map((c) => [c.id, c])));

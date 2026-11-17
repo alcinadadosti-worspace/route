@@ -84,8 +84,27 @@ export async function importarArquivos(arquivos: File[]): Promise<RelatorioImpor
   return lerResposta(resposta);
 }
 
-export async function listarPedidos(): Promise<Array<{ id: string } & Pedido>> {
-  const resposta = await apiFetch(`${BASE}/api/pedidos`);
+/**
+ * `ativos`: sem os ENTREGUES (o histórico, que cresce a cada entrega e a
+ * montagem não usa). Sem escopo, tudo — para as abas que mostram o histórico.
+ */
+export async function listarPedidos(escopo?: 'ativos'): Promise<Array<{ id: string } & Pedido>> {
+  const resposta = await apiFetch(`${BASE}/api/pedidos${escopo ? `?escopo=${escopo}` : ''}`);
+  return lerResposta(resposta);
+}
+
+/** Busca exata no histórico — nº do pedido, da nota, do romaneio, código do site. */
+export async function buscarPedidosPorCodigo(termo: string): Promise<Array<{ id: string } & Pedido>> {
+  const resposta = await apiFetch(`${BASE}/api/pedidos/busca?termo=${encodeURIComponent(termo)}`);
+  return lerResposta(resposta);
+}
+
+/** Os pedidos esperando decisão e só os clientes deles (aba Decisões). */
+export async function obterDecisoes(): Promise<{
+  pedidos: Array<{ id: string } & Pedido>;
+  clientes: Array<{ id: string } & Cliente>;
+}> {
+  const resposta = await apiFetch(`${BASE}/api/decisoes`);
   return lerResposta(resposta);
 }
 

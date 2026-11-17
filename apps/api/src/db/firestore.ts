@@ -1,4 +1,4 @@
-import { getFirestore, type BulkWriter, type Firestore, type Transaction } from 'firebase-admin/firestore';
+import { FieldPath, getFirestore, type BulkWriter, type Firestore, type Transaction } from 'firebase-admin/firestore';
 import type {
   CentroDistribuicao,
   Cliente,
@@ -183,6 +183,58 @@ class RepositorioFirestore implements Repositorio {
     return { ids: new Set(resposta.docs.map((d) => d.id)), idPorNumero };
   }
 
+  async chavesDosCodigos(codigos: string[]): Promise<{ ids: Set<string>; idPorNumero: Map<string, string> }> {
+    const unicos = [...new Set(codigos.filter(Boolean))];
+    const ids = new Set<string>();
+    const idPorNumero = new Map<string, string>();
+    // `in` aceita 30 valores; cobra-se o documento ACHADO (mínimo 1 por
+    // consulta) — código novo não custa leitura, ao contrário de um `getAll`.
+    // As fatias em paralelo: a planilha do ciclo tem ~2000 linhas, e 67 idas
+    // em série ao banco não cabiam no tempo do proxy.
+    const fatias: string[][] = [];
+    for (let i = 0; i < unicos.length; i += 30) fatias.push(unicos.slice(i, i + 30));
+    const procurados = new Set(unicos);
+    const respostas = await Promise.all(
+      fatias.flatMap((fatia) => [
+        this.pedidos.where(FieldPath.documentId(), 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
+        this.pedidos.where('numeroPedido', 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
+        this.pedidos.where('codigoExterno', 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
+      ]),
+    );
+    for (const r of respostas) {
+      for (const d of r.docs) {
+        if (procurados.has(d.id)) ids.add(d.id);
+        const { numeroPedido, codigoExterno } = d.data() as { numeroPedido?: string | null; codigoExterno?: string };
+        if (numeroPedido && procurados.has(numeroPedido)) idPorNumero.set(numeroPedido, d.id);
+        if (codigoExterno && procurados.has(codigoExterno)) idPorNumero.set(codigoExterno, d.id);
+      }
+    }
+    return { ids, idPorNumero };
+  }
+
+  async pedidosAtivos(): Promise<Array<{ id: string } & Pedido>> {
+    // Sem `orderBy` na consulta: com `!=` ele exigiria índice composto. Ordena aqui.
+    const r = await this.pedidos.where('status', '!=', 'entregue').get();
+    return r.docs
+      .map((d) => ({ ...(d.data() as Pedido), id: d.id }))
+      .sort((a, b) => (b.emitidoEm ?? '').localeCompare(a.emitidoEm ?? ''));
+  }
+
+  async pedidosPorCodigo(codigo: string): Promise<Array<{ id: string } & Pedido>> {
+    const consultas = [
+      this.pedidos.where(FieldPath.documentId(), '==', codigo).get(),
+      this.pedidos.where('numeroPedido', '==', codigo).get(),
+      this.pedidos.where('codigoExterno', '==', codigo).get(),
+      this.pedidos.where('romaneio', '==', codigo).get(),
+    ];
+    if (/^\d{1,9}$/.test(codigo)) consultas.push(this.pedidos.where('numeroNota', '==', Number(codigo)).get());
+    const porId = new Map<string, { id: string } & Pedido>();
+    for (const r of await Promise.all(consultas)) {
+      for (const d of r.docs) porId.set(d.id, { ...(d.data() as Pedido), id: d.id });
+    }
+    return [...porId.values()];
+  }
+
   async contarPedidosComStatus(status: StatusPedido): Promise<number> {
     const r = await this.pedidos.where('status', '==', status).count().get();
     return r.data().count;
@@ -272,6 +324,18 @@ class RepositorioFirestore implements Repositorio {
   async idsDeCancelados(): Promise<Set<string>> {
     const resposta = await this.db.collection('pedidosCancelados').select().get();
     return new Set(resposta.docs.map((d) => d.id));
+  }
+
+  async canceladosEntre(codigos: string[]): Promise<Set<string>> {
+    const unicos = [...new Set(codigos.filter(Boolean))];
+    const fatias: string[][] = [];
+    for (let i = 0; i < unicos.length; i += 30) fatias.push(unicos.slice(i, i + 30));
+    const respostas = await Promise.all(
+      fatias.map((fatia) =>
+        this.db.collection('pedidosCancelados').where(FieldPath.documentId(), 'in', fatia).select().get(),
+      ),
+    );
+    return new Set(respostas.flatMap((r) => r.docs.map((d) => d.id)));
   }
 
   async registrarCancelados(registros: Array<{ id: string; dados: PedidoCancelado }>): Promise<void> {

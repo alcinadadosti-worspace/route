@@ -37,6 +37,17 @@ export interface Repositorio {
   apagarPedidoSe(chaveAcesso: string, condicao: (pedido: Pedido) => boolean): Promise<boolean>;
   listarClientes(): Promise<Array<{ id: string } & Cliente>>;
   listarPedidos(): Promise<Array<{ id: string } & Pedido>>;
+  /**
+   * Pedidos que ainda estão no trabalho: todos menos os ENTREGUES. O entregue
+   * é histórico — 554 de 591 em 17/11/2026, e cresce ~40 por dia —, e a tela
+   * de montagem relia todos a cada carga. Mais novo primeiro, como a listagem.
+   */
+  pedidosAtivos(): Promise<Array<{ id: string } & Pedido>>;
+  /**
+   * Pedidos com este código exato — id, nº do pedido, código do site, nº da
+   * nota ou romaneio. É a busca do histórico (entregues) sem ler a coleção.
+   */
+  pedidosPorCodigo(codigo: string): Promise<Array<{ id: string } & Pedido>>;
   obterCds(): Promise<Record<string, CentroDistribuicao>>;
   /** Doc `config/geral` — overrides operacionais (mapa, parâmetros de trilha). */
   obterConfig(): Promise<ConfigGeral>;
@@ -116,6 +127,13 @@ export interface Repositorio {
    * cancelados voltavam prontos para a rota.
    */
   chavesDePedidos(): Promise<{ ids: Set<string>; idPorNumero: Map<string, string> }>;
+  /**
+   * O mesmo, só para ESTES códigos: a importação de um romaneio (ou de UM
+   * pedido digitado) lia os ids da coleção inteira para conferir 40 linhas.
+   * `ids` = os códigos que são id de pedido; `idPorNumero` = código → id para
+   * os pedidos cujo `numeroPedido` ou `codigoExterno` é um destes códigos.
+   */
+  chavesDosCodigos(codigos: string[]): Promise<{ ids: Set<string>; idPorNumero: Map<string, string> }>;
   /** Pedidos num status — consulta filtrada, para não ler a coleção inteira a
    * cada lote da busca de endereço (eram ~600 leituras por lote). */
   pedidosComStatus(status: StatusPedido): Promise<Array<{ id: string } & Pedido>>;
@@ -162,6 +180,8 @@ export interface Repositorio {
   ): Promise<string[]>;
   /** IDs dos pedidos que o ERP cancelou e a importação já viu. */
   idsDeCancelados(): Promise<Set<string>>;
+  /** Quais destes códigos o ERP cancelou — sem ler a coleção inteira. */
+  canceladosEntre(codigos: string[]): Promise<Set<string>>;
   registrarCancelados(registros: Array<{ id: string; dados: PedidoCancelado }>): Promise<void>;
   /** Cadastro de revendedoras (ver `Revendedora`): grava, e consulta só o necessário. */
   gravarRevendedoras(registros: Array<{ id: string; dados: Revendedora }>): Promise<void>;
@@ -506,8 +526,41 @@ export class RepositorioMemoria implements Repositorio {
     return { ids: new Set(this.pedidos.keys()), idPorNumero };
   }
 
+  async chavesDosCodigos(codigos: string[]): Promise<{ ids: Set<string>; idPorNumero: Map<string, string> }> {
+    const procurados = new Set(codigos);
+    const ids = new Set<string>();
+    const idPorNumero = new Map<string, string>();
+    for (const [id, p] of this.pedidos) {
+      if (procurados.has(id)) ids.add(id);
+      if (p.numeroPedido && procurados.has(p.numeroPedido)) idPorNumero.set(p.numeroPedido, id);
+      if (p.codigoExterno && procurados.has(p.codigoExterno)) idPorNumero.set(p.codigoExterno, id);
+    }
+    return { ids, idPorNumero };
+  }
+
   async pedidosComStatus(status: StatusPedido): Promise<Array<{ id: string } & Pedido>> {
     return [...this.pedidos].filter(([, p]) => p.status === status).map(([id, p]) => ({ ...p, id }));
+  }
+
+  async pedidosAtivos(): Promise<Array<{ id: string } & Pedido>> {
+    return [...this.pedidos]
+      .filter(([, p]) => p.status !== 'entregue')
+      .map(([id, p]) => ({ ...p, id }))
+      .sort((a, b) => (b.emitidoEm ?? '').localeCompare(a.emitidoEm ?? ''));
+  }
+
+  async pedidosPorCodigo(codigo: string): Promise<Array<{ id: string } & Pedido>> {
+    const nota = /^\d{1,9}$/.test(codigo) ? Number(codigo) : null;
+    return [...this.pedidos]
+      .filter(
+        ([id, p]) =>
+          id === codigo ||
+          p.numeroPedido === codigo ||
+          p.codigoExterno === codigo ||
+          p.romaneio === codigo ||
+          (nota !== null && p.numeroNota === nota),
+      )
+      .map(([id, p]) => ({ ...p, id }));
   }
 
   /** Quantas vezes alguém leu a coleção inteira — os testes conferem que o
@@ -611,6 +664,10 @@ export class RepositorioMemoria implements Repositorio {
 
   async idsDeCancelados(): Promise<Set<string>> {
     return new Set(this.cancelados.keys());
+  }
+
+  async canceladosEntre(codigos: string[]): Promise<Set<string>> {
+    return new Set(codigos.filter((c) => this.cancelados.has(c)));
   }
 
   async registrarCancelados(registros: Array<{ id: string; dados: PedidoCancelado }>): Promise<void> {

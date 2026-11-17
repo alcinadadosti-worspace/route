@@ -541,3 +541,37 @@ test('pedido DIGITADO: campo errado ou CD desconhecido não grava nada', async (
   assert.equal(cdErrado.ok, false);
   assert.equal((await repo.listarPedidos()).length, 0);
 });
+
+test('economia: importar romaneio NÃO lê a coleção inteira de pedidos nem a de cancelados', async () => {
+  // Cada entrega fica na coleção: ler todos os ids para conferir 40 linhas (ou
+  // UM pedido digitado) custava o histórico inteiro a cada importação.
+  const repo = new RepositorioMemoria();
+  await repo.salvarCliente('70000001', cliente());
+  repo.chavesDePedidos = async () => {
+    throw new Error('leu a coleção inteira de pedidos');
+  };
+  repo.idsDeCancelados = async () => {
+    throw new Error('leu a coleção inteira de cancelados');
+  };
+  const pedidos: string[][] = [];
+  const conferirCodigos = repo.chavesDosCodigos.bind(repo);
+  repo.chavesDosCodigos = async (codigos) => (pedidos.push(codigos), conferirCodigos(codigos));
+
+  const r = relatorioVazio();
+  await importarRomaneiosLidos([{ romaneio: romaneio([linha()]), codCd: '684' }], repo, r);
+  assert.equal(r.importados, 1);
+  assert.deepEqual(pedidos, [['530000001']], 'só o código da linha');
+
+  // O dedupe continua: a mesma folha de novo não duplica.
+  const de_novo = relatorioVazio();
+  await importarRomaneiosLidos([{ romaneio: romaneio([linha()]), codCd: '684' }], repo, de_novo);
+  assert.equal(de_novo.importados, 0);
+  assert.equal(de_novo.duplicados, 1);
+
+  // E o cancelado no ERP continua barrado.
+  await repo.registrarCancelados([{ id: '530000002', dados: { notaFiscal: 190002, clienteId: '70000001', registradoEm: '2026-11-01' } }]);
+  const cancelado = relatorioVazio();
+  await importarRomaneiosLidos([{ romaneio: romaneio([linha({ pedido: '530000002', notaFiscal: 190002 })]), codCd: '684' }], repo, cancelado);
+  assert.equal(cancelado.importados, 0);
+  assert.equal(await repo.obterPedido('530000002'), null);
+});
