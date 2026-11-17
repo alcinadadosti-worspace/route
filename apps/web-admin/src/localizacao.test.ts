@@ -67,7 +67,9 @@ test('fila VAZIA: botão desligado DIZENDO que não há o que localizar', () => 
   // e o clique não fazia nada.
   const vazia = botaoDoLocalizar(0);
   assert.equal(vazia.habilitado, false);
-  assert.match(vazia.rotulo, /já têm ponto/);
+  // Não afirma que todos têm ponto: quem a busca não achou fica fora da fila.
+  assert.match(vazia.rotulo, /Nenhum endereço esperando/);
+  assert.doesNotMatch(vazia.rotulo, /todos/i);
   assert.match(vazia.dica, /Nada a localizar/);
   assert.doesNotMatch(vazia.dica, /Localize os endereços/);
 });
@@ -76,6 +78,7 @@ test('fila com endereços: botão ligado com a contagem', () => {
   const b = botaoDoLocalizar(12);
   assert.equal(b.habilitado, true);
   assert.match(b.rotulo, /12 sem ponto/);
+  assert.match(botaoDoLocalizar(1234).rotulo, /1\.234 sem ponto/);
 });
 
 test('contagem que não veio (API acordando) NÃO desliga o botão', () => {

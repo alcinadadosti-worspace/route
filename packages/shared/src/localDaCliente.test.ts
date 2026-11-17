@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  avisoDeLocalConfirmado,
   clientesComEnderecoDesatualizado,
   decidirLocalDaEntrega,
   enderecoDesatualizadoM,
@@ -162,6 +163,20 @@ test('endereço desatualizado só com local confirmado longe do ponto PRECISO do
     { ...base, mapeadoEm: '2026-11-14T10:00:00Z', nome: 'nova' },
   ]);
   assert.deepEqual(lista.map((c) => c.nome), ['nova', 'velha']);
+});
+
+test('aviso de local confirmado na aba Decisões não some com o "Já corrigi"', () => {
+  const base = { statusMapeamento: 'mapeado' as const, coordenada: PORTA, pontoDoEndereco: RUA_DO_ROMANEIO };
+  assert.ok(avisoDeLocalConfirmado(base)!.distanciaM! > 1900);
+  // "Já corrigi" zerou a pista: o local continua confirmado, o aviso fica.
+  assert.deepEqual(avisoDeLocalConfirmado({ ...base, pontoDoEndereco: null }), { distanciaM: null });
+  // Confirmado perto do endereço: avisa sem distância.
+  assert.deepEqual(
+    avisoDeLocalConfirmado({ ...base, pontoDoEndereco: { lat: PORTA.lat + 0.0005, lng: PORTA.lng } }),
+    { distanciaM: null },
+  );
+  assert.equal(avisoDeLocalConfirmado({ ...base, statusMapeamento: 'geocodificado' }), null);
+  assert.equal(avisoDeLocalConfirmado({ ...base, coordenada: null }), null);
 });
 
 function comCidade(municipio: string, status: StatusMapeamento, emRota = true): Pick<Cliente, 'statusMapeamento' | 'enderecoFiscal' | 'visivelPara'> {

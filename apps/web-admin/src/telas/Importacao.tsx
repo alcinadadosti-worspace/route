@@ -9,6 +9,7 @@ import {
   localizarEnderecos,
 } from '../api';
 import { CompletarDados } from '../CompletarDados';
+import { numeroPtBr } from '../formatos';
 import { PedidoDigitado } from '../PedidoDigitado';
 import { resumoDoSalvo } from '../formularioCliente';
 import { confirmarDescarte } from '../alteracoesPendentes';
@@ -146,6 +147,10 @@ export function Importacao() {
    * logo depois de uma importação, e as telas que mandam "use Localizar
    * endereços na Importação" levavam a uma aba sem botão nenhum. */
   const [naFila, setNaFila] = useState<number | null>(null);
+  /** A contagem FALHOU (≠ ainda não veio). Sem lote na tela, o botão só
+   * aparecia com fila > 0 — contagem falhada o escondia, e com ele o único
+   * jeito de localizar os pedidos liberados em "Fora da montagem". */
+  const [contagemFalhou, setContagemFalhou] = useState(false);
   // Para dar nome ao CD no relatório (a importação devolve o id) e para o
   // seletor de CD do pedido digitado.
   const [cds, setCds] = useState<Record<string, CentroDistribuicao>>({});
@@ -173,8 +178,16 @@ export function Importacao() {
 
   function contarFila() {
     contarEnderecosALocalizar()
-      .then((r) => montado.current && setNaFila(r.restantes))
-      .catch(() => montado.current && setNaFila(null));
+      .then((r) => {
+        if (!montado.current) return;
+        setNaFila(r.restantes);
+        setContagemFalhou(false);
+      })
+      .catch(() => {
+        if (!montado.current) return;
+        setNaFila(null);
+        setContagemFalhou(true);
+      });
   }
 
   function carregarCds() {
@@ -259,6 +272,9 @@ export function Importacao() {
     // uma rota vão chegando um a um, e os formulários abertos continuam.
     if (lote.enviando) return;
     setErro(null);
+    // A contagem de antes do envio não vale para o que está chegando: o botão
+    // seguia "Nenhum endereço esperando a busca" durante a importação.
+    setNaFila(null);
     await enviarAoLote(aceitos);
   }
 
@@ -319,7 +335,7 @@ export function Importacao() {
       {localizando ? (
         <>
           <span className="giro pequeno" aria-hidden="true" />
-          Localizando… {localizando.feitos} feito(s), {localizando.restantes} na fila
+          Localizando… {numeroPtBr(localizando.feitos)} feito(s), {numeroPtBr(localizando.restantes)} na fila
         </>
       ) : (
         estadoLocalizar.rotulo
@@ -480,7 +496,7 @@ export function Importacao() {
 
       {/* Sem lote nesta tela, mas com entrega sem ponto (de outra sessão, ou
           liberada em "Fora da montagem"): o Localizar continua à mão. */}
-      {envios.length === 0 && !enviando && (localizando || (naFila ?? 0) > 0 || ultimaLocalizacao) && (
+      {envios.length === 0 && !enviando && (localizando || (naFila ?? 0) > 0 || contagemFalhou || ultimaLocalizacao) && (
         <div className="acoes-rota">
           {botaoLocalizar}
           {resultadoDaLocalizacao}
@@ -630,7 +646,7 @@ function horaCurta(iso: string): string {
 function Metrica({ valor, rotulo }: { valor: number; rotulo: string }) {
   return (
     <div className="metrica">
-      <div className="valor">{valor}</div>
+      <div className="valor">{numeroPtBr(valor)}</div>
       <div className="rotulo">{rotulo}</div>
     </div>
   );

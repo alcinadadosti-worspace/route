@@ -1,5 +1,6 @@
 import { aplicarBaixas, voltaParaAFila, type BaixaPedida, type Pedido, type Rota } from '@rota/shared';
 import { FORMATO_ROTA_ID } from './comum.js';
+import { reconciliarComEntregas } from './reconciliar.js';
 import type { Repositorio } from '../db/repositorio.js';
 
 /**
@@ -28,9 +29,43 @@ export async function darBaixa(
     return { ok: false, status: 404, erro: 'Rota não encontrada' };
   }
 
+  // O motorista confirmou ENTREGUE no app, mas a confirmação não entrou na
+  // parada (recusada ao voltar a rede, rota fechada sem sinal): a parada
+  // mostra "em rota" e o escritório, sem notícia dela, dava baixa "não
+  // entregue" — o pedido voltava à fila e a mercadoria entregue saía de novo.
+  // O registro de entrega é imutável e é a verdade; só se lê quando há "não
+  // entregue" na baixa (uma consulta por rota).
+  const entregueNoApp = new Set<string>();
+  if (Array.isArray(baixas) && baixas.some((b) => b?.resultado === 'nao_entregue')) {
+    const ultima = new Map<string, string>();
+    const registros = await repo.listarEntregasDaRota(rotaId);
+    for (const e of [...registros].sort((a, b) => a.confirmadaEm.localeCompare(b.confirmadaEm))) {
+      ultima.set(e.pedidoId, e.resultado);
+    }
+    for (const [pedidoId, resultado] of ultima) if (resultado === 'entregue') entregueNoApp.add(pedidoId);
+  }
+
+  let reconciliar = false;
   const r = await repo.transacaoNaRota<ResultadoDaBaixa>(rotaId, async (rota, ler) => {
     const aplicada = aplicarBaixas(rota, baixas, { em: agora.toISOString(), por: quem });
     if (!aplicada.ok) return { gravar: false, resultado: { ok: false, status: 422, erro: aplicada.erro } };
+    const contraOApp = aplicada.naoEntregues.filter((id) => entregueNoApp.has(id));
+    if (contraOApp.length > 0) {
+      reconciliar = true;
+      const nomes = [...rota.paradas, ...(rota.excecoes ?? [])]
+        .filter((p) => contraOApp.includes(p.pedidoId))
+        .map((p) => p.nome);
+      return {
+        gravar: false,
+        resultado: {
+          ok: false,
+          status: 409,
+          erro:
+            `${nomes.join(', ')}: o motorista confirmou ENTREGUE pelo app — a confirmação tinha ficado de fora ` +
+            'da rota e agora entrou. Nada foi gravado; atualize a tela e confira com ele antes de dar baixa.',
+        },
+      };
+    }
 
     // Leituras em paralelo: em série, a baixa de uma rota com centenas de
     // exceções seguraria a transação (e os pedidos dela) por meio minuto.
@@ -89,5 +124,8 @@ export async function darBaixa(
     };
   });
 
+  // A recusa traz a confirmação do app para a rota: atualizada, a tela mostra
+  // a parada entregue em vez do botão de baixa.
+  if (reconciliar) await reconciliarComEntregas(repo, rotaId);
   return r ? r.resultado : { ok: false, status: 404, erro: 'Rota não encontrada' };
 }

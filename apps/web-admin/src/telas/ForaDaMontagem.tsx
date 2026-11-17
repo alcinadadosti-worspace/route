@@ -1,4 +1,5 @@
 import { Girando } from '../Carregando';
+import { numeroPtBr } from '../formatos';
 import { useEffect, useMemo, useState } from 'react';
 import { formatarDia, type Cliente, type Pedido } from '@rota/shared';
 import { alterarLiberacao } from '../api';
@@ -120,10 +121,10 @@ export function ForaDaMontagem({
     const acao = vista === 'fora' ? 'liberar' : 'devolver';
     const pergunta =
       acao === 'liberar'
-        ? `Liberar ${ids.length} pedido(s) para a montagem de rota?\n\n` +
+        ? `Liberar ${numeroPtBr(ids.length)} pedido(s) para a montagem de rota?\n\n` +
           'Eles passam a aparecer na montagem como qualquer pedido de entrega. Dá para desfazer ' +
           'enquanto não saírem numa rota.'
-        : `Devolver ${ids.length} pedido(s) para fora da montagem?`;
+        : `Devolver ${numeroPtBr(ids.length)} pedido(s) para fora da montagem?`;
     if (!window.confirm(pergunta)) return;
     setEnviando(true);
     setMensagem(null);
@@ -160,10 +161,10 @@ export function ForaDaMontagem({
         <>
           <div className="abas" role="tablist">
             <button role="tab" aria-selected={vista === 'fora'} onClick={() => setVista('fora')}>
-              Fora da montagem ({carregado ? contagem.retiradas + contagem.entreguesNoErp : '…'})
+              Fora da montagem ({carregado ? numeroPtBr(contagem.retiradas + contagem.entreguesNoErp) : '…'})
             </button>
             <button role="tab" aria-selected={vista === 'liberados'} onClick={() => setVista('liberados')}>
-              Liberados ({carregado ? contagem.liberados : '…'})
+              Liberados ({carregado ? numeroPtBr(contagem.liberados) : '…'})
             </button>
           </div>
 
@@ -246,7 +247,7 @@ export function ForaDaMontagem({
           )}
           {lista.linhas.length > LIMITE && (
             <div className="vazio">
-              Mostrando {LIMITE} de {lista.linhas.length} — escolha a cidade ou busque para achar o resto.
+              Mostrando {LIMITE} de {numeroPtBr(lista.linhas.length)} — escolha a cidade ou busque para achar o resto.
             </div>
           )}
 
@@ -305,22 +306,22 @@ function resumo(
     const prontos = conta('pronto_para_rota');
     const semPonto = conta('pendente_de_mapeamento');
     const decisao = conta('pendente_de_decisao');
-    partes.push(`${alterados.length} liberado(s): ${prontos} pronto(s) na montagem`);
+    partes.push(`${numeroPtBr(alterados.length)} liberado(s): ${numeroPtBr(prontos)} pronto(s) na montagem`);
     // Liberar não põe na rota: a prévia é dos pedidos MARCADOS na montagem.
     if (prontos > 0) {
       partes.push('para irem na rota, marque-os na montagem (ou clique na cidade) e otimize de novo');
     }
     if (semPonto > 0) {
       partes.push(
-        `${semPonto} sem ponto no mapa (vão como exceção da cidade, ou use "Localizar endereços" na Importação)`,
+        `${numeroPtBr(semPonto)} sem ponto no mapa (vão como exceção da cidade, ou use "Localizar endereços" na Importação)`,
       );
     }
-    if (decisao > 0) partes.push(`${decisao} aguardando decisão de endereço (aba Decisões)`);
+    if (decisao > 0) partes.push(`${numeroPtBr(decisao)} aguardando decisão de endereço (aba Decisões)`);
   } else {
-    partes.push(`${alterados.length} devolvido(s) para fora da montagem`);
+    partes.push(`${numeroPtBr(alterados.length)} devolvido(s) para fora da montagem`);
   }
   if (recusados.length > 0) {
-    partes.push(`${recusados.length} não mudou: ${recusados.map((r) => r.motivo).join('; ')}`);
+    partes.push(`${numeroPtBr(recusados.length)} não mudou: ${recusados.map((r) => r.motivo).join('; ')}`);
   }
   return partes.join(' · ') + '.';
 }

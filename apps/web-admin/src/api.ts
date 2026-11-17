@@ -4,7 +4,6 @@ import type {
   Cliente,
   Entrega,
   Pedido,
-  ParadaRota,
   PosicaoMotorista,
   PreviaRota,
   RelatorioImportacao,
@@ -18,6 +17,7 @@ import type {
 import { auth } from './firebase';
 import { comecarAtividade } from './atividade';
 import type { RespostaDoLote } from './localizacao';
+import type { RotaAcompanhada } from './acompanhamento';
 
 const BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:3000';
 
@@ -170,6 +170,12 @@ export async function listarRotas(): Promise<Array<{ id: string } & Rota>> {
 /** Motivo, hora e posição de cada confirmação — o que a parada não guarda. */
 export async function listarEntregasDaRota(rotaId: string): Promise<Entrega[]> {
   const resposta = await apiFetch(`${BASE}/api/rotas/${encodeURIComponent(rotaId)}/entregas`);
+  return lerResposta(resposta);
+}
+
+/** Traz para a rota as confirmações do app que ficaram de fora (ver `confirmacoesForaDaRota`). */
+export async function reconciliarRota(rotaId: string): Promise<{ aplicadas: number }> {
+  const resposta = await apiFetch(`${BASE}/api/rotas/${encodeURIComponent(rotaId)}/reconciliar`, { method: 'POST' });
   return lerResposta(resposta);
 }
 
@@ -379,18 +385,7 @@ export async function agruparPorRegiao(
  * muda e é o campo pesado.
  */
 export interface Acompanhamento {
-  rotas: Array<{
-    id: string;
-    status: Rota['status'];
-    concluidaEm: string | null;
-    paradas: Array<{
-      pedidoId: string;
-      status: ParadaRota['status'];
-      avisadoEm: string | null;
-      chegouEm: string | null;
-    }>;
-    excecoes?: Array<{ pedidoId: string; status: ParadaRota['status'] }>;
-  }>;
+  rotas: RotaAcompanhada[];
   posicoes: Record<string, PosicaoMotorista>;
 }
 

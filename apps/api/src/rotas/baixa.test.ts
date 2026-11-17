@@ -493,6 +493,60 @@ test('confirmação do app recusada em bloco volta para a rota pelo registro de 
   assert.deepEqual(await reconciliarComEntregas(repo, r.rotaId), { ok: true, aplicadas: 0 });
 });
 
+test('baixa "não entregue" de pedido que o app confirmou ENTREGUE é recusada e a confirmação entra', async () => {
+  // A confirmação do app ficou de fora da rota (fila offline recusada, rota
+  // fechada sem sinal): a parada mostrava "em rota", e o "não entregue" do
+  // painel devolvia à fila mercadoria entregue.
+  const repo = await cenario();
+  const r = await publicarRota({ ...ENTRADA, pedidoIds: ['p1', 'p2'] }, repo, osrmLento(0));
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  const registro = { rotaId: r.rotaId, posicaoConfirmacao: null, gravadaPor: 'motorista-demo' };
+  repo.entregas.push(
+    // Insucesso primeiro, entregue depois: vale o mais recente.
+    { ...registro, pedidoId: 'p1', clienteId: 'c1', resultado: 'ausente', confirmadaEm: '2026-10-16T09:00:00Z' },
+    { ...registro, pedidoId: 'p1', clienteId: 'c1', resultado: 'entregue', confirmadaEm: '2026-10-16T10:00:00Z' },
+  );
+  const b = await darBaixa(
+    repo,
+    r.rotaId,
+    [
+      { pedidoId: 'p1', resultado: 'nao_entregue' },
+      { pedidoId: 'p2', resultado: 'nao_entregue' },
+    ],
+    'admin',
+  );
+  assert.equal(b.ok, false);
+  if (!b.ok) {
+    assert.equal(b.status, 409);
+    assert.match(b.erro, /MARIA: o motorista confirmou ENTREGUE pelo app/);
+    assert.doesNotMatch(b.erro, /JOANA/);
+  }
+  const rota = (await repo.obterRota(r.rotaId))!;
+  // Nada da baixa foi gravado; a confirmação do app entrou.
+  assert.deepEqual(rota.paradas.map((p) => [p.status, Boolean(p.baixaNoPainel)]), [
+    ['entregue', false],
+    ['em_rota', false],
+  ]);
+  assert.equal((await repo.obterPedido('p1'))!.status, 'entregue');
+  assert.equal((await repo.obterPedido('p2'))!.status, 'em_rota');
+  // O resto da baixa passa depois.
+  assert.ok((await darBaixa(repo, r.rotaId, [{ pedidoId: 'p2', resultado: 'nao_entregue' }], 'admin')).ok);
+
+  // Registro de insucesso não trava o "não entregue", e "entregue" nem lê.
+  const repo2 = await cenario();
+  const r2 = await publicarRota({ ...ENTRADA, pedidoIds: ['p1', 'p2'] }, repo2, osrmLento(0));
+  assert.ok(r2.ok);
+  if (!r2.ok) return;
+  repo2.entregas.push({ ...registro, rotaId: r2.rotaId, pedidoId: 'p1', clienteId: 'c1', resultado: 'ausente', confirmadaEm: '2026-10-16T09:00:00Z' });
+  let leituras = 0;
+  const listar = repo2.listarEntregasDaRota.bind(repo2);
+  repo2.listarEntregasDaRota = async (id) => ((leituras += 1), listar(id));
+  assert.ok((await darBaixa(repo2, r2.rotaId, [{ pedidoId: 'p2', resultado: 'entregue' }], 'admin')).ok);
+  assert.equal(leituras, 0);
+  assert.ok((await darBaixa(repo2, r2.rotaId, [{ pedidoId: 'p1', resultado: 'nao_entregue' }], 'admin')).ok);
+});
+
 test('sinal de confirmação perdida: duplicata não liga para sempre, baixa no painel não esconde', async () => {
   const contar = (n: number) => async () => n;
   const baixa = { em: '2026-10-29T10:00:00-03:00', por: 'admin' };

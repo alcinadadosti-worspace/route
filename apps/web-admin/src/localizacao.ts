@@ -10,6 +10,7 @@
  * dizia "150 a busca não achou" quando eram 100, e o último lote respondia
  * "0 restantes" com 150 clientes ainda sem ponto.
  */
+import { numeroPtBr } from './formatos';
 
 export interface RespostaDoLote {
   restantes: number;
@@ -73,6 +74,8 @@ export function somarLote(
  * antes) é o caso comum depois de importar romaneio de clientes conhecidas — e
  * a tela mandava "Localize os endereços" com o botão desligado: o Admin
  * clicava e nada acontecia. Agora o botão diz que não há o que localizar.
+ * Sem afirmar que todos têm ponto: a fila não conta quem a busca já tentou e
+ * não achou — esses seguem sem ponto, como exceção da cidade.
  *
  * Fila DESCONHECIDA (a contagem não veio — API acordando, rede) não desliga:
  * clicar busca do mesmo jeito, e o servidor responde o que houver.
@@ -83,15 +86,15 @@ export function botaoDoLocalizar(
   if (naFila === 0) {
     return {
       habilitado: false,
-      rotulo: '✔ Todos os endereços já têm ponto no mapa',
+      rotulo: '✔ Nenhum endereço esperando a busca',
       dica:
-        'Nada a localizar: os pedidos já chegaram com ponto no mapa. Monte a rota na aba Rotas — ' +
-        'o motorista confirma o local certo de cada cliente na entrega.',
+        'Nada a localizar: os endereços já passaram pela busca (o que ela não achou vai como exceção da ' +
+        'cidade). Monte a rota na aba Rotas — o motorista confirma o local certo de cada cliente na entrega.',
     };
   }
   return {
     habilitado: true,
-    rotulo: `📍 Localizar endereços no mapa${naFila ? ` (${naFila} sem ponto)` : ''}`,
+    rotulo: `📍 Localizar endereços no mapa${naFila ? ` (${numeroPtBr(naFila)} sem ponto)` : ''}`,
     dica:
       'A rota tem mais romaneios, ou um pedido que a folha em PDF não trouxe? Adicione com o ＋. ' +
       'Mandou todos? Localize os endereços — depois a rota se monta na aba Rotas.',
@@ -104,7 +107,7 @@ export function resumoDaLocalizacao(a: AndamentoDaLocalizacao): { tipo: 'sucesso
       tipo: 'erro',
       texto:
         `A Google recusou a busca de endereços (${a.motivoDaFalha ?? 'sem motivo'}). ` +
-        `${a.feitos > 0 ? `${a.feitos} endereço(s) ganharam ponto antes disso; ` : ''}` +
+        `${a.feitos > 0 ? `${numeroPtBr(a.feitos)} endereço(s) ganharam ponto antes disso; ` : ''}` +
         'os outros não foram procurados e continuam na fila — confira a chave e a cobrança da Google e tente de novo.',
     };
   }
@@ -113,15 +116,15 @@ export function resumoDaLocalizacao(a: AndamentoDaLocalizacao): { tipo: 'sucesso
   if (a.feitos === 0 && a.semResultado === 0 && a.falhas === 0) {
     return { tipo: 'sucesso', texto: 'Nenhum endereço sem ponto — nada a localizar. Monte a rota na aba Rotas.' };
   }
-  const partes = [`${a.feitos} endereço(s) ganharam ponto`];
+  const partes = [`${numeroPtBr(a.feitos)} endereço(s) ganharam ponto`];
   if (a.semResultado > 0) {
-    partes.push(`${a.semResultado} a busca não achou (vão como exceção da cidade, ou se mapeiam em campo)`);
+    partes.push(`${numeroPtBr(a.semResultado)} a busca não achou (vão como exceção da cidade, ou se mapeiam em campo)`);
   }
   if (a.falhas > 0) {
     return {
       tipo: 'erro',
       texto:
-        `Localização incompleta: ${partes.join(' · ')} · ${a.falhas} ficaram sem resposta da Google` +
+        `Localização incompleta: ${partes.join(' · ')} · ${numeroPtBr(a.falhas)} ficaram sem resposta da Google` +
         `${a.motivoDaFalha ? ` (${a.motivoDaFalha})` : ''} — clique em Localizar de novo para tentar esses.`,
     };
   }

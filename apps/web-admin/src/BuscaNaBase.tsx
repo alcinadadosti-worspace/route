@@ -44,7 +44,7 @@ export function BuscaNaBase({ clientesNaLista }: { clientesNaLista: number }) {
     <div className="busca-base">
       <div className="decisao-rotulo">Base de revendedoras</div>
       <p className="decisao-aviso">
-        A lista abaixo tem só quem já teve pedido ({clientesNaLista}). A base guarda{' '}
+        A lista abaixo tem só quem já teve pedido ({clientesNaLista.toLocaleString('pt-BR')}). A base guarda{' '}
         {total !== null ? <strong>{total.toLocaleString('pt-BR')}</strong> : 'todas as'} pessoas dos cadastros e das
         planilhas de pedidos, inclusive inativas — é com ela que cada romaneio é cruzado. Busque pelo começo do nome
         ou pelo código:

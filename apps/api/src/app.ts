@@ -538,10 +538,13 @@ export async function criarApp({
     // passa. Só conferindo as abertas, essas paradas ficavam presas em "em
     // rota" para sempre — e o escritório dava baixa "não entregue" em
     // mercadoria entregue. O registro de entrega, que vai à parte, está lá.
+    // Uma semana para trás: rota de sexta fechada sem sinal e conferida na
+    // segunda ficava de fora com 2 dias. Mais que isso não — a consulta lê as
+    // rotas inteiras, e a cota diária do Firestore é o limite.
     let conferir = abertas;
     if (Date.now() - fechadasConferidasEm > 10 * 60_000) {
       fechadasConferidasEm = Date.now();
-      const desde = diaEmAlagoas(new Date(Date.now() - 2 * 86_400_000));
+      const desde = diaEmAlagoas(new Date(Date.now() - 7 * 86_400_000));
       const fechadas = (await repo.rotasDesde(desde)).filter(
         (r) => r.status === 'concluida' && [...r.paradas, ...(r.excecoes ?? [])].some((p) => p.status === 'em_rota'),
       );
@@ -583,8 +586,14 @@ export async function criarApp({
           status: p.status,
           avisadoEm: p.avisadoEm ?? null,
           chegouEm: p.chegouEm ?? null,
+          // Sem a marca, a baixa dada noutra aba chegava como confirmação do APP.
+          baixaNoPainel: p.baixaNoPainel ?? null,
         })),
-        excecoes: (r.excecoes ?? []).map((e) => ({ pedidoId: e.pedidoId, status: e.status })),
+        excecoes: (r.excecoes ?? []).map((e) => ({
+          pedidoId: e.pedidoId,
+          status: e.status,
+          baixaNoPainel: e.baixaNoPainel ?? null,
+        })),
       })),
       posicoes: await repo.posicoesDasRotas(emExecucao),
     };

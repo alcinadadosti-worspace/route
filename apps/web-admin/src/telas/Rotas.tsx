@@ -32,6 +32,7 @@ import {
   listarCds,
   listarClientes,
   listarEntregasDaRota,
+  reconciliarRota,
   listarPedidos,
   obterAcompanhamento,
   listarRotas,
@@ -48,6 +49,7 @@ import { comObservacao, montarRoteiro, observacaoAoBaixar } from '../roteiro';
 import { baixarPdfRoteiro, preCarregarPdf } from '../roteiroPdf';
 import { alternarGrupo, estadoDoGrupo, gruposNoPainel } from '../selecaoCidades';
 import { avisoDasMarcasTiradas, confirmadasPeloApp, podarMarcasBaixa } from '../marcasBaixa';
+import { confirmacoesForaDaRota, distanciaDaConfirmacao, fundirAcompanhamento } from '../acompanhamento';
 import { criarOrdemDasLeituras } from '../ordemDasLeituras';
 import { diaDoInstante, numeroPtBr } from '../formatos';
 import { ForaDaMontagem } from './ForaDaMontagem';
@@ -177,6 +179,16 @@ export function Rotas() {
           porPedido[e.pedidoId] = e;
         }
         setEntregasDaRota(porPedido);
+        // Confirmação do app que não entrou na rota: a parada mostrava "em
+        // rota" e convidava a dar baixa no que já foi entregue.
+        const rota = rotasNaTela.current.find((r) => r.id === rotaAberta);
+        if (rota && confirmacoesForaDaRota(rota, porPedido) > 0) {
+          reconciliarRota(rotaAberta)
+            .then(({ aplicadas }) => {
+              if (ativo && aplicadas > 0) carregar();
+            })
+            .catch(() => undefined);
+        }
       })
       .catch((e) => {
         if (!ativo) return;
@@ -349,43 +361,9 @@ export function Rotas() {
             let algumaMudou = false;
             const fundidas = atuais.map((rota) => {
               const novo = porId.get(rota.id);
-              if (!novo) return rota;
-              const statusPorPedido = new Map(novo.paradas.map((p) => [p.pedidoId, p]));
-              const mudou =
-                novo.status !== rota.status ||
-                novo.concluidaEm !== rota.concluidaEm ||
-                rota.paradas.some((p) => {
-                  const n = statusPorPedido.get(p.pedidoId);
-                  return n && (n.status !== p.status || n.avisadoEm !== p.avisadoEm || n.chegouEm !== p.chegouEm);
-                }) ||
-                (rota.excecoes ?? []).some(
-                  (e) => novo.excecoes?.find((x) => x.pedidoId === e.pedidoId)?.status !== e.status,
-                );
-              // Sem mudança, o MESMO objeto: o mapa do acompanhamento é recriado
-              // quando a rota muda de identidade, e a fusão de cada 20 s o
-              // destruía — zoom, posição e popup perdidos a cada volta.
-              if (!mudou) return rota;
-              algumaMudou = true;
-              return {
-                ...rota,
-                status: novo.status,
-                concluidaEm: novo.concluidaEm,
-                paradas: rota.paradas.map((p) => {
-                  const atualizada = statusPorPedido.get(p.pedidoId);
-                  return atualizada
-                    ? {
-                        ...p,
-                        status: atualizada.status,
-                        avisadoEm: atualizada.avisadoEm,
-                        chegouEm: atualizada.chegouEm,
-                      }
-                    : p;
-                }),
-                excecoes: rota.excecoes?.map((e) => {
-                  const atualizada = novo.excecoes?.find((x) => x.pedidoId === e.pedidoId);
-                  return atualizada ? { ...e, status: atualizada.status } : e;
-                }),
-              };
+              const fundida = novo ? fundirAcompanhamento(rota, novo) : rota;
+              if (fundida !== rota) algumaMudou = true;
+              return fundida;
             });
             return algumaMudou ? fundidas : atuais;
           });
@@ -730,9 +708,21 @@ export function Rotas() {
     const { texto, salvar } = observacaoAoBaixar(obsEditada[r.id], r.observacao);
     const rota = comObservacao(r, texto);
     let aviso: string | null = null;
+    // Edição já salva (ou igual à salva) sai do rascunho. Ficando, ela tapava a
+    // observação da rota para sempre: trocada noutra aba, esta tela seguia
+    // mostrando — e o próximo PDF regravava — o texto velho.
+    const largarRascunho = () =>
+      setObsEditada((atual) => {
+        if (!(r.id in atual)) return atual;
+        const { [r.id]: _salva, ...resto } = atual;
+        return resto;
+      });
+    if (!salvar) largarRascunho();
     if (salvar) {
       try {
-        await trocarObservacaoDaRota(r.id, texto);
+        const observacao = await trocarObservacaoDaRota(r.id, texto);
+        setRotas((atuais) => atuais.map((x) => (x.id === r.id ? comObservacao(x, observacao) : x)));
+        largarRascunho();
         carregar();
       } catch (e) {
         aviso =
@@ -839,7 +829,12 @@ export function Rotas() {
       // Os devolvidos reaparecem na montagem: recarregar a lista de pedidos.
       carregar();
     } catch (e) {
-      setErroBaixa(e instanceof Error ? e.message : 'Falha ao registrar a baixa');
+      const mensagem = e instanceof Error ? e.message : 'Falha ao registrar a baixa';
+      setErroBaixa(mensagem);
+      // Recusa por tela velha (a confirmação do app entrou agora, a parada saiu
+      // da rota): a rota já mudou no servidor — trazê-la tira as marcas que
+      // não valem mais e deixa registrar o resto.
+      if (/atualize a tela/i.test(mensagem)) carregar();
     } finally {
       setBaixando(false);
     }
@@ -1127,14 +1122,13 @@ export function Rotas() {
                             <tbody>
                               {r.paradas.map((p, i) => {
                                 const e = entregasDaRota[p.pedidoId];
-                                // Onde ele estava ao confirmar, contra o pin do
-                                // cliente. "Ausente" registrado a 3 km da porta
-                                // conta uma história diferente de "ausente" no
-                                // portão — e é a única forma de saber.
-                                const distancia =
-                                  e?.posicaoConfirmacao
-                                    ? Math.round(distanciaEmMetros(e.posicaoConfirmacao, p.coordenada))
-                                    : null;
+                                // Onde ele estava ao confirmar, contra o local
+                                // da cliente. "Ausente" registrado a 3 km da
+                                // porta conta uma história diferente de
+                                // "ausente" no portão — e é a única forma de saber.
+                                const onde = e
+                                  ? distanciaDaConfirmacao(e.posicaoConfirmacao, p, clientes[p.clienteId])
+                                  : null;
                                 return (
                                   <Fragment key={p.pedidoId}>
                                     <tr>
@@ -1175,9 +1169,7 @@ export function Rotas() {
                                               · recebido por <strong>{e.recebidoPor}</strong>
                                             </>
                                           )}
-                                          {distancia != null
-                                            ? ` · confirmado a ${distancia} m do ponto do cliente`
-                                            : ' · sem posição (GPS indisponível na hora)'}
+                                          {` · ${onde}`}
                                           {p.reciboEnviadoEm &&
                                             ` · recibo enviado ${horaDe(p.reciboEnviadoEm)}`}
                                           {e.comprovantePath && (

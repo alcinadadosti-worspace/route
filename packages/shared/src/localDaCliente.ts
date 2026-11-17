@@ -238,6 +238,21 @@ export function enderecoDesatualizadoM(
   return d > LIMIAR_ENDERECO_DESATUALIZADO_M ? d : null;
 }
 
+/**
+ * O endereço do cadastro mudou (aba Decisões) para uma cliente cujo local o
+ * motorista JÁ confirmou: o ponto atual é a casa onde ela recebeu, e
+ * "refazer o ponto" o jogaria fora. Avisa sempre que o local é confirmado —
+ * não só enquanto existe a pista do endereço velho: o "Já corrigi" da aba
+ * Clientes apaga a pista e o aviso sumia justo quando o escritório, tendo
+ * corrigido o ERP, chegava aqui. A distância só aparece quando há a pista.
+ */
+export function avisoDeLocalConfirmado(
+  cliente: Pick<Cliente, 'statusMapeamento' | 'coordenada' | 'pontoDoEndereco'>,
+): { distanciaM: number | null } | null {
+  if (!localConfirmado(cliente.statusMapeamento) || !cliente.coordenada) return null;
+  return { distanciaM: enderecoDesatualizadoM(cliente) };
+}
+
 /** Clientes cujo endereço o motorista descobriu desatualizado — o mais recente primeiro. */
 export function clientesComEnderecoDesatualizado<
   C extends Pick<Cliente, 'statusMapeamento' | 'coordenada' | 'pontoDoEndereco' | 'mapeadoEm'>,
