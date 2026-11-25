@@ -151,7 +151,7 @@ export function ForaDaMontagem({
       </div>
       <p className="nota-publicacao">
         {carregado
-          ? `${contagem.retiradas} retirada(s) na central · ${contagem.entreguesNoErp} entrega(s) que o ERP já dá como entregue · ${contagem.liberados} liberado(s) para a rota.`
+          ? `${numeroPtBr(contagem.retiradas)} retirada(s) na central · ${numeroPtBr(contagem.entreguesNoErp)} entrega(s) que o ERP já dá como entregue · ${numeroPtBr(contagem.liberados)} liberado(s) para a rota.`
           : 'Carregando os pedidos…'}{' '}
         Não entram na montagem até você liberar — o ERP marca "entregue" sozinho depois de 6 dias, e há
         retirada que vai no caminhão.

@@ -3,6 +3,7 @@ import { motoristasParaRota } from '../motoristas';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   diaEmAlagoas,
+  escolherRotaAtiva,
   distanciaEmMetros,
   excecoesDaSelecao,
   formatarCarga,
@@ -32,6 +33,7 @@ import {
   darBaixa,
   listarCds,
   listarClientes,
+  clientesPorIds,
   listarEntregasDaRota,
   reconciliarRota,
   listarPedidos,
@@ -52,10 +54,11 @@ import { alternarGrupo, estadoDoGrupo, gruposNoPainel } from '../selecaoCidades'
 import { avisoDasMarcasTiradas, confirmadasPeloApp, podarMarcasBaixa } from '../marcasBaixa';
 import { confirmacoesForaDaRota, distanciaDaConfirmacao, fundirAcompanhamento } from '../acompanhamento';
 import { criarOrdemDasLeituras } from '../ordemDasLeituras';
+import { clientesAReler, clientesDaRota, fundirClientes, MAXIMO_POR_IDS } from '../clientesFrescos';
 import { diaDoInstante, numeroPtBr } from '../formatos';
 import { ForaDaMontagem } from './ForaDaMontagem';
 import { CampoBusca } from '../CampoBusca';
-import { casaBusca, ondeEstaOPedido } from '../buscaPedido';
+import { casaBusca, ondeEstaOPedido, termoParaOHistorico } from '../buscaPedido';
 
 /** Status da parada em português — o enum cru não é para o operador ler. */
 const ROTULO_PARADA: Record<string, string> = {
@@ -170,6 +173,14 @@ export function Rotas() {
     let ativo = true;
     setCarregandoEntregas(true);
     setEntregasDaRota({});
+    // Os clientes da rota, frescos: a distância da confirmação mede contra o
+    // local confirmado, e a entrega da tarde é justamente o que o confirma.
+    const vista = rotasNaTela.current.find((r) => r.id === rotaAberta);
+    if (vista) {
+      clientesPorIds(clientesDaRota(vista))
+        .then((frescos) => ativo && setClientes((atuais) => fundirClientes(atuais, frescos)))
+        .catch(() => undefined);
+    }
     listarEntregasDaRota(rotaAberta)
       .then((es) => {
         if (!ativo) return;
@@ -209,6 +220,8 @@ export function Rotas() {
   /** Qual resposta de leitura entra na tela — a mais nova que deu certo (ver
    * `criarOrdemDasLeituras`). */
   const [leituras] = useState(criarOrdemDasLeituras);
+  /** O mesmo, só para o que vem da leitura COMPLETA (clientes, CDs, usuários). */
+  const [leiturasCompletas] = useState(criarOrdemDasLeituras);
   /**
    * Falha da LEITURA da tela, à parte do `erro` de otimizar e publicar. No
    * mesmo estado, o "Failed to fetch" da primeira carga ficava embaixo do
@@ -233,16 +246,32 @@ export function Rotas() {
     // Leitura parcial antes de alguma completa ter entrado não tem com o que se
     // juntar: vira completa.
     const completa = tudo || !completaRef.current;
+    const vezCompleta = completa ? leiturasCompletas.sair() : 0;
     Promise.all([
       listarPedidos('ativos'),
       listarRotas(),
       completa ? Promise.all([listarCds(), listarUsuarios(), listarClientes()]) : null,
     ])
       .then(([ps, rs, resto]) => {
-        if (!leituras.aplicar(vez)) return;
-        setPedidos(ps);
-        setRotas(rs);
-        if (resto) {
+        const valePedidos = leituras.aplicar(vez);
+        // Clientes, CDs e usuários têm ordem própria: a parcial não os traz,
+        // então nunca é mais nova que eles. Na ordem única, a parcial que
+        // chegava antes de um "Atualizar" lento o descartava INTEIRO — calado.
+        const valeResto = resto !== null && leiturasCompletas.aplicar(vezCompleta);
+        if (!valePedidos && !valeResto) return;
+        if (valePedidos) {
+          setPedidos(ps);
+          setRotas(rs);
+        }
+        if (!resto) {
+          // Parcial: só os clientes que a tela usa agora (ver clientesFrescos);
+          // com muitos, a coleção inteira, que aí custa menos.
+          const ids = clientesAReler(ps, rs);
+          (ids.length > MAXIMO_POR_IDS ? listarClientes() : clientesPorIds(ids))
+            .then((frescos) => setClientes((atuais) => fundirClientes(atuais, frescos)))
+            .catch(() => undefined);
+        }
+        if (resto && valeResto) {
           const [c, us, cls] = resto;
           setClientes(Object.fromEntries(cls.map((cl) => [cl.id, cl])));
           setCds(c);
@@ -352,6 +381,8 @@ export function Rotas() {
   /** As rotas da tela, para a busca periódica comparar sem depender do efeito. */
   const rotasNaTela = useRef(rotas);
   rotasNaTela.current = rotas;
+  const rotaAbertaAgora = useRef(rotaAberta);
+  rotaAbertaAgora.current = rotaAberta;
   useEffect(() => {
     if (!temRotaAberta) return;
     let vivo = true;
@@ -380,6 +411,19 @@ export function Rotas() {
           if (divergente) {
             carregar(false);
             return;
+          }
+          // Parada da rota ABERTA que ganhou resultado pela busca: o chip
+          // mudava, mas motivo, hora, distância e comprovante só vinham ao
+          // fechar e abrir a rota — um "ausente" aparecia como insucesso sem
+          // motivo, igual a "não há registro".
+          const aberta = rotasNaTela.current.find((r) => r.id === rotaAbertaAgora.current);
+          const novaAberta = aberta ? porId.get(aberta.id) : undefined;
+          if (aberta && novaAberta) {
+            const antes = new Map([...aberta.paradas, ...(aberta.excecoes ?? [])].map((p) => [p.pedidoId, p.status]));
+            const mudou = [...novaAberta.paradas, ...(novaAberta.excecoes ?? [])].some(
+              (p) => antes.has(p.pedidoId) && antes.get(p.pedidoId) !== p.status,
+            );
+            if (mudou) setTentativaEntregas((n) => n + 1);
           }
           setRotas((atuais) => {
             let algumaMudou = false;
@@ -462,8 +506,8 @@ export function Rotas() {
   const semAchadoNaTela = prontosVisiveis.length === 0 && encontradosNosAtivos.length === 0;
   useEffect(() => {
     setAchadosNoHistorico([]);
-    const termo = buscaMontagem.trim();
-    if (!semAchadoNaTela || !/^[A-Za-z0-9-]{4,64}$/.test(termo) || !/\d/.test(termo)) return;
+    const termo = termoParaOHistorico(buscaMontagem);
+    if (!semAchadoNaTela || !termo) return;
     let vivo = true;
     const espera = setTimeout(() => {
       buscarPedidosPorCodigo(termo)
@@ -644,7 +688,12 @@ export function Rotas() {
       !window.confirm(
         `Desfazer a rota ${r.id}?\n\n` +
           `Os ${total} pedidos dela somem do app do motorista e voltam a ficar ` +
-          'disponíveis para montar outra rota. Nada do que já foi entregue é afetado.',
+          'disponíveis para montar outra rota.\n\n' +
+          // A confirmação feita sem sinal ainda não chegou: com a rota
+          // apagada, o banco a recusa ao sincronizar, e o pedido entregue
+          // fica na montagem. A baixa não tem esse problema.
+          'Se o motorista JÁ SAIU com ela, não desfaça: o que ele confirmou sem sinal ainda ' +
+          'não chegou aqui e se perderia. Dê a baixa no lugar.',
       )
     ) {
       return;
@@ -747,6 +796,17 @@ export function Rotas() {
     });
   }
 
+  /**
+   * Os clientes da rota relidos para o PDF: telefone completado e "como
+   * chegar" escrito depois de a tela abrir saíam fora do papel. Sem rede, o
+   * PDF sai com o que a tela tem — o papel não espera.
+   */
+  async function clientesParaOPdf(rota: Pick<Rota, 'paradas' | 'excecoes'>): Promise<Record<string, Cliente>> {
+    const frescos = await clientesPorIds(clientesDaRota(rota)).catch(() => []);
+    if (frescos.length > 0) setClientes((atuais) => fundirClientes(atuais, frescos));
+    return fundirClientes(clientes, frescos);
+  }
+
   /** O PDF sai sempre de uma rota PUBLICADA: é a publicação que reserva os
    * pedidos. Baixar de novo depois da baixa parcial mostra o que já foi feito. */
   async function baixarPdf(r: { id: string } & Rota) {
@@ -785,7 +845,7 @@ export function Rotas() {
       await baixarPdfRoteiro(
         montarRoteiro(r.id, rota, {
           motorista: nomeDoUsuario(r.motoristaId),
-          clientes,
+          clientes: await clientesParaOPdf(rota),
           geradoEm: new Date(),
         }),
       );
@@ -895,21 +955,23 @@ export function Rotas() {
     if (!previa || !motoristaId) return;
 
     /**
-     * O motorista já tem rota aberta? O app dele mostra UMA rota. Se a atual
-     * ainda não foi iniciada, a nova toma a tela e a anterior fica invisível
-     * com os pedidos presos em `em_rota`. Se ele já começou, é o contrário: a
-     * nova é que espera. Nos dois casos alguém precisa saber ANTES.
+     * O motorista já tem rota aberta? O app dele abre em UMA rota — a que
+     * `escolherRotaAtiva` escolhe, a mesma regra do app: a de data mais nova
+     * ganha, e no mesmo dia a já iniciada. O texto dizia "a nova espera" para
+     * qualquer rota em execução, e a de ontem esquecida em execução perdia a
+     * tela para a nova. Nos dois casos alguém precisa saber ANTES.
      */
     const abertas = rotas.filter(
       (r) => r.motoristaId === motoristaId && r.status !== 'concluida' && r.status !== 'rascunho',
     );
     if (abertas.length > 0) {
-      const iniciada = abertas.some((r) => r.status === 'em_execucao');
+      const nova = { status: 'publicada' as const, data: diaEmAlagoas(), publicadaEm: new Date().toISOString() };
+      const novaNaTela = escolherRotaAtiva<Pick<Rota, 'status' | 'data' | 'publicadaEm'>>([...abertas, nova]) === nova;
       // Exceções contam: numa rota rural elas são a maior parte do que falta.
       const paradasAbertas = abertas.reduce((n, r) => n + paradasEmAberto(r), 0);
-      const consequencia = iniciada
-        ? 'Como ele JÁ COMEÇOU aquela rota, o app continua mostrando a atual — esta nova só aparece quando a primeira for concluída.'
-        : 'Como ele ainda NÃO COMEÇOU aquela rota, o app vai passar a mostrar esta nova, e a anterior some da tela dele (os pedidos seguem reservados nela).';
+      const consequencia = novaNaTela
+        ? 'O app dele vai ABRIR NESTA NOVA, e a outra sai da tela principal — ele ainda a acha na lista de rotas abertas, e os pedidos seguem reservados nela.'
+        : 'O app dele CONTINUA ABRINDO NA QUE ELE JÁ COMEÇOU — esta nova fica na lista de rotas abertas até a primeira ser concluída.';
       const texto =
         `${nomeDoUsuario(motoristaId)} já tem ${abertas.length} rota(s) em aberto, ` +
         `com ${paradasAbertas} parada(s) por entregar.\n\n${consequencia}\n\nPublicar assim mesmo?`;
@@ -965,7 +1027,7 @@ export function Rotas() {
                 : comObservacao(resultado.rota, observacaoAoBaixar(observacao, undefined).texto),
               {
                 motorista: nomeDoUsuario(motoristaId),
-                clientes,
+                clientes: await clientesParaOPdf(resultado.rota),
                 geradoEm: new Date(),
               },
             ),

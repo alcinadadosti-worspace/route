@@ -80,6 +80,11 @@ test('confirmação do app fora da rota: só parada EM ROTA com registro conta',
   ]);
   assert.equal(confirmacoesForaDaRota(r, {}), 0);
   assert.equal(confirmacoesForaDaRota(r, { a: {}, b: {}, e: {} }), 2);
+  // "Não entregue" dado no painel e ENTREGUE do app chegando depois conta;
+  // ausente do app sobre a mesma baixa, não.
+  const comBaixa = rota([parada('a', { status: 'insucesso', baixaNoPainel: BAIXA })]);
+  assert.equal(confirmacoesForaDaRota(comBaixa, { a: { resultado: 'entregue' } }), 1);
+  assert.equal(confirmacoesForaDaRota(comBaixa, { a: { resultado: 'ausente' } }), 0);
 });
 
 test('distância da confirmação mede contra o local CONFIRMADO, não o endereço velho', () => {

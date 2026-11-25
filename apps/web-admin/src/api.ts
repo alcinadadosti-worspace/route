@@ -141,6 +141,12 @@ export async function listarClientes(): Promise<Array<{ id: string } & Cliente>>
   return lerResposta(resposta);
 }
 
+/** Só estes clientes, frescos (ver a recarga parcial da aba Rotas). */
+export async function clientesPorIds(ids: string[]): Promise<Array<{ id: string } & Cliente>> {
+  if (ids.length === 0) return [];
+  return post(`${BASE}/api/clientes/por-ids`, { ids });
+}
+
 /** RF-25: produtividade por motorista na janela pedida (calculada no servidor). */
 export async function obterProdutividade(
   desde: string,

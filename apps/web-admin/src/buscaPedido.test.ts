@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { casaBusca, ondeEstaOPedido } from './buscaPedido.js';
+import { casaBusca, ondeEstaOPedido, termoParaOHistorico } from './buscaPedido.js';
 
 const P = { id: '536361204', numeroPedido: '536361204', numeroNota: 302856 };
 
@@ -53,4 +53,16 @@ test('onde está: rota com o dia, e o que fazer quando está fora da montagem', 
   assert.match(ondeEstaOPedido({ status: 'entregue_no_erp', rotaId: null }), /libere em "Fora da montagem"/);
   assert.match(ondeEstaOPedido({ status: 'retirada', rotaId: null }), /retirada na central/);
   assert.match(ondeEstaOPedido({ status: 'pendente_de_mapeamento', rotaId: null }), /exceção/);
+});
+
+test('lupa no histórico: o número colado com ponto, espaço ou "nota/série" vai ao servidor limpo', () => {
+  assert.equal(termoParaOHistorico('530.000.007'), '530000007');
+  assert.equal(termoParaOHistorico(' 530 000 007 '), '530000007');
+  assert.equal(termoParaOHistorico('165330/1'), '165330');
+  assert.equal(termoParaOHistorico('165330 / 1'), '165330');
+  assert.equal(termoParaOHistorico('160000001 - 1'), '160000001-1');
+  assert.equal(termoParaOHistorico('1723241'), '1723241');
+  // Nome não vai: no histórico seria ler a coleção inteira.
+  assert.equal(termoParaOHistorico('maria'), null);
+  assert.equal(termoParaOHistorico('12'), null);
 });

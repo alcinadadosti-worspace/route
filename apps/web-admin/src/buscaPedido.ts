@@ -76,3 +76,19 @@ export function ondeEstaOPedido(pedido: Pick<Pedido, 'status' | 'rotaId'>): stri
       return `está como ${pedido.status}`;
   }
 }
+
+/**
+ * O termo da lupa como o servidor busca no histórico (código EXATO), ou null
+ * quando não é número nem código. A busca local aceita "530.000.007",
+ * "530 000 007" e "165330/1" (a coluna Nota), mas iam ao servidor do jeito
+ * digitado — recusados no formato, e o pedido entregue "não existia".
+ */
+export function termoParaOHistorico(termo: string): string | null {
+  const t = termo.trim();
+  const notaSerie = /^(\d+)\s*\/\s*\d+$/.exec(t);
+  // O pedido do site, como a folha imprime: o hífen é parte do código.
+  const doSite = /^\d+\s*-\s*\d{1,4}$/.test(t) ? t.replace(/\s/g, '') : null;
+  const comSeparador = /^[\d\s./-]+$/.test(t) ? t.replace(/\D/g, '') : null;
+  const codigo = notaSerie?.[1] ?? doSite ?? comSeparador ?? t;
+  return /^[A-Za-z0-9-]{4,64}$/.test(codigo) && /\d/.test(codigo) ? codigo : null;
+}

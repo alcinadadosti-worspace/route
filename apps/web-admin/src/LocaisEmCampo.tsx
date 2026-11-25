@@ -55,7 +55,7 @@ export function LocaisEmCampo({
       {progresso.total > 0 && (
         <div className="locais-resumo">
           <div>
-            <strong>Locais confirmados em campo:</strong> {progresso.confirmados} de {progresso.total}{' '}
+            <strong>Locais confirmados em campo:</strong> {numeroPtBr(progresso.confirmados)} de {numeroPtBr(progresso.total)}{' '}
             clientes que já estiveram em rota ({pct}%).
             <div className="locais-barra" aria-hidden="true">
               <span style={{ width: `${pct}%` }} />

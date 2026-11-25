@@ -99,11 +99,15 @@ export function fundirAcompanhamento<R extends Pick<Rota, 'status' | 'concluidaE
  */
 export function confirmacoesForaDaRota(
   rota: Pick<Rota, 'paradas' | 'excecoes'>,
-  registroPorPedido: Record<string, unknown>,
+  registroPorPedido: Record<string, { resultado?: string } | undefined>,
 ): number {
-  return [...rota.paradas, ...(rota.excecoes ?? [])].filter(
-    (p) => p.status === 'em_rota' && registroPorPedido[p.pedidoId] !== undefined,
-  ).length;
+  return [...rota.paradas, ...(rota.excecoes ?? [])].filter((p) => {
+    const registro = registroPorPedido[p.pedidoId];
+    if (registro === undefined) return false;
+    // E o "não entregue" dado aqui antes de o ENTREGUE do celular chegar (ele
+    // estava sem sinal): a API o aplica, e o pedido sai da montagem.
+    return p.status === 'em_rota' || (p.status === 'insucesso' && Boolean(p.baixaNoPainel) && registro.resultado === 'entregue');
+  }).length;
 }
 
 /**

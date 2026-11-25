@@ -210,10 +210,10 @@ function Cartao({ m: bruto, nome }: { m: ProdutividadeMotorista; nome: string })
       <div className="produtividade-nome">{nome}</div>
 
       <div className="grade-relatorio">
-        <Metrica valor={m.rotas} rotulo="Rotas" />
-        <Metrica valor={`${executadas}/${m.paradasPlanejadas}`} rotulo="Paradas executadas" />
+        <Metrica valor={num(m.rotas)} rotulo="Rotas" />
+        <Metrica valor={`${num(executadas)}/${num(m.paradasPlanejadas)}`} rotulo="Paradas executadas" />
         <Metrica valor={conclusao == null ? '—' : `${conclusao}%`} rotulo="Conclusão" />
-        <Metrica valor={m.entregues} rotulo="Entregues" />
+        <Metrica valor={num(m.entregues)} rotulo="Entregues" />
         {/* O que o Admin Estoque procura ao abrir a aba: quanta mercadoria passou
             pela mão do motorista. Fica junto com "Entregues" porque é a mesma
             pergunta em outra unidade — parada não diz se foi 1 item ou 653. */}
@@ -222,7 +222,7 @@ function Cartao({ m: bruto, nome }: { m: ProdutividadeMotorista; nome: string })
           valor={m.entregues > 0 && m.entregasSemItens >= m.entregues ? '—' : num(m.itensEntregues)}
           rotulo={m.entregasSemItens > 0 ? 'Itens entregues (parcial)' : 'Itens entregues'}
         />
-        <Metrica valor={m.insucessos} rotulo="Insucessos" />
+        <Metrica valor={num(m.insucessos)} rotulo="Insucessos" />
         <Metrica valor={km(m.kmPlanejados)} rotulo="km planejados" />
         <Metrica
           valor={m.minutosPorParadaMediana == null ? '—' : `${m.minutosPorParadaMediana} min`}
