@@ -1,6 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buscarParadas, gravarUltimaMarcacao, lerUltimaMarcacao, maisRecente } from './modoRota.js';
+import {
+  buscarParadas,
+  gravarRotaEscolhida,
+  gravarUltimaMarcacao,
+  lerRotaEscolhida,
+  lerUltimaMarcacao,
+  maisRecente,
+} from './modoRota.js';
 
 // Nomes e ruas inventados.
 const paradas = [
@@ -66,4 +73,26 @@ test('entre a do aparelho e a da memória, vale a mais nova', () => {
   assert.equal(maisRecente(null, a), a);
   assert.equal(maisRecente(a, null), a);
   assert.equal(maisRecente(null, null), null);
+});
+
+test('a rota escolhida à mão volta depois do WhatsApp — no mesmo dia', () => {
+  const guardado = new Map<string, string>();
+  const g = globalThis as { localStorage?: unknown };
+  const antes = g.localStorage;
+  g.localStorage = {
+    getItem: (k: string) => guardado.get(k) ?? null,
+    setItem: (k: string, v: string) => void guardado.set(k, v),
+  };
+  try {
+    assert.deepEqual(lerRotaEscolhida('2026-11-17'), { id: null, aba: 'abertas' });
+    gravarRotaEscolhida('2026-11-17_aaaa0001', 'abertas', '2026-11-17');
+    assert.deepEqual(lerRotaEscolhida('2026-11-17'), { id: '2026-11-17_aaaa0001', aba: 'abertas' });
+    // No dia seguinte, abre na rota do dia — não na de ontem, concluída.
+    gravarRotaEscolhida('2026-11-17_aaaa0001', 'fechadas', '2026-11-17');
+    assert.deepEqual(lerRotaEscolhida('2026-11-18'), { id: null, aba: 'abertas' });
+    guardado.set('rota:escolhida', 'lixo');
+    assert.deepEqual(lerRotaEscolhida('2026-11-17'), { id: null, aba: 'abertas' });
+  } finally {
+    g.localStorage = antes;
+  }
 });

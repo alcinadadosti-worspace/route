@@ -228,7 +228,12 @@ export function registrarResultado(
   batch.update(doc(db, 'pedidos', pedidoId), { status: statusPedido });
   // Guardada até o servidor responder: se a página morrer antes (WhatsApp do
   // recibo), a conferência da próxima abertura é que avisa da recusa.
-  const enviada: ConfirmacaoEnviada = { rotaId: rota.id, pedidoId, em: Date.now() };
+  const enviada: ConfirmacaoEnviada = {
+    rotaId: rota.id,
+    pedidoId,
+    em: Date.now(),
+    resultado: resultado === 'entregue' ? 'entregue' : 'insucesso',
+  };
   gravarEnviadas([...lerEnviadas(), enviada]);
   batch.commit().then(
     () => esquecerEnviada(enviada),

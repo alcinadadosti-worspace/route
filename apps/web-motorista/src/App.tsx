@@ -14,6 +14,8 @@ import {
   paradaPrecisaMapear,
   quantidadeDeItens,
   telefoneDaParada,
+  pontoDaParada,
+  podeTerWhatsApp,
   decidirLocalDaEntrega,
   localConfirmado,
   leituraParaOLocal,
@@ -61,7 +63,16 @@ import {
   type AbaRota,
 } from './rotaAtiva';
 import { confirmarPin, dispararProcessamento, ordemSugerida, reconciliarRota } from './servicoMapeamento';
-import { buscarParadas, gravarModo, gravarUltimaMarcacao, lerModo, lerUltimaMarcacao, maisRecente } from './modoRota';
+import {
+  buscarParadas,
+  gravarModo,
+  gravarRotaEscolhida,
+  gravarUltimaMarcacao,
+  lerModo,
+  lerRotaEscolhida,
+  lerUltimaMarcacao,
+  maisRecente,
+} from './modoRota';
 import {
   descartarComprovanteGuardado,
   guardarComprovante,
@@ -189,8 +200,9 @@ export function App() {
   const { usuario, carregando, entrar, sair } = useAutenticacao();
   const { rotas, rota: rotaPadrao } = useRotaDoDia(usuario?.uid ?? null);
   /** Aba de rotas e rota escolhida à mão; null = a que abre sozinha. */
-  const [abaRota, setAbaRota] = useState<AbaRota>('abertas');
-  const [rotaEscolhidaId, setRotaEscolhidaId] = useState<string | null>(null);
+  const [abaRota, setAbaRota] = useState<AbaRota>(() => lerRotaEscolhida().aba);
+  const [rotaEscolhidaId, setRotaEscolhidaId] = useState<string | null>(() => lerRotaEscolhida().id);
+  useEffect(() => gravarRotaEscolhida(rotaEscolhidaId, abaRota), [rotaEscolhidaId, abaRota]);
   const listas = useMemo(() => separarRotas(rotas), [rotas]);
 
   /**
@@ -335,7 +347,7 @@ export function App() {
               // O do cliente primeiro: o do romaneio sem telefone ganha um do
               // Admin Estoque depois que a rota já estava aqui.
               telefone: telefoneDaParada(p.telefone, cliente?.telefone) ?? '',
-              coordenada: p.coordenada,
+              coordenada: pontoDaParada(p, cliente),
               // `?? []` porque um único doc de rota sem `itens` derrubaria a
               // lista INTEIRA com um TypeError — falha desproporcional.
               // Pedido importado da planilha não tem a LISTA de itens — só a
@@ -998,7 +1010,7 @@ export function App() {
         // Pin confirmado em campo na frente da coordenada da publicação —
         // mesma precedência do destino atual, para o marcador não cair num
         // ponto que já se sabe errado.
-        coordenada: dossies[p.clienteId]?.cliente?.coordenada ?? p.coordenada,
+        coordenada: pontoDaParada(p, dossies[p.clienteId]?.cliente),
       }));
     return (
       <Navegacao
@@ -1019,7 +1031,13 @@ export function App() {
         aoResolver={(pedidoId, resultado, comprovante, leituraDaTela) =>
           resolver(pedidoId, resultado, comprovante ?? {}, leituraDaTela ?? null)
         }
-        aoFechar={() => setNavegandoPara(null)}
+        // Só fecha se ainda é ESTA parada: trocar de parada no mapa com o
+        // "Registrando… (lendo o GPS)" da anterior em curso fazia o registro
+        // dela, ao terminar, fechar a navegação nova — e descartar a trilha.
+        aoFechar={() => {
+          const desta = paradaNavegando.pedidoId;
+          setNavegandoPara((atual) => (atual === desta ? null : atual));
+        }}
       />
     );
   }
@@ -1525,9 +1543,15 @@ export function App() {
               {p.telefone && (
                 <>
                   <a href={linkLigacao(p.telefone)}>📞 Ligar</a>
+                  {/* WhatsApp, aviso e recibo só em CELULAR: a importação usa o
+                      fixo quando não há celular, e o wa.me para um fixo abria
+                      uma conversa que não chega — com o app gravando "avisado"
+                      e "recibo enviado" para quem nunca pôde receber. */}
+                  {podeTerWhatsApp(p.telefone) && (
                   <a href={linkWhatsApp(p.telefone)} target="_blank" rel="noreferrer">
                     💬 WhatsApp
                   </a>
+                  )}
                   {/* Aviso com a janela estimada — o que evita o "ausente".
                       Só na automatizada: a janela sai da ORDEM do app, e na
                       própria ela prometeria um horário que ninguém calculou.
@@ -1537,7 +1561,7 @@ export function App() {
                       8h30 e 9h50" enviado às 10h30 é pior que nenhum aviso. O
                       href do render é só o valor inicial, para o link funcionar
                       de qualquer forma. */}
-                  {modo === 'automatizada' && !p.excecao && (
+                  {modo === 'automatizada' && !p.excecao && podeTerWhatsApp(p.telefone) && (
                   <a
                     className={`avisar${p.avisadoEm ? ' feito' : ''}`}
                     href={linkWhatsApp(p.telefone, mensagemDaParada(p))}
@@ -1627,7 +1651,7 @@ export function App() {
           {/* Vale TAMBÉM em rota fechada. Mandar o recibo não muda registro
               nenhum — só comunica um fato já gravado —, e esquecer de mandar
               antes de fechar não pode custar o recibo do cliente. */}
-          {p.status === 'entregue' && p.telefone && (
+          {p.status === 'entregue' && podeTerWhatsApp(p.telefone) && (
             <a
               className={`recibo${p.reciboEnviadoEm ? ' feito' : ''}`}
               href={linkWhatsApp(p.telefone, mensagemDoRecibo(p))}

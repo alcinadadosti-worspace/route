@@ -88,10 +88,15 @@ navegador estar rodando outra versão — não um bug no código.
   transação do servidor na rota a avança (`comVersaoDoPainel`). É o que impede a escrita velha da
   fila offline de apagar uma baixa do painel. Escrita nova na rota pelo app: use `versaoVista`.
 - **O Android mata o PWA ao abrir o WhatsApp** (aviso, recibo). Estado do motorista que tem de
-  sobreviver à página vai para `localStorage` (modo da rota, última marcação de local, confirmações
-  enviadas à fila); `.catch` preso a uma escrita offline morre com a página — a recusa que chega
-  depois é vista por `conferirConfirmacoesEnviadas` na abertura do app.
+  sobreviver à página vai para `localStorage` (modo da rota, rota escolhida, última marcação de
+  local, confirmações enviadas à fila, gravação da trilha em curso); `.catch` preso a uma escrita
+  offline morre com a página — a recusa que chega depois é vista por `conferirConfirmacoesEnviadas`
+  na abertura do app.
+- **O "entregue" do app vence o "não entregue" do painel**, mesmo chegando depois (celular sem
+  sinal na hora da baixa): as rules aceitam o registro pelo `voltouDeRota` do pedido, e
+  `reconciliarComEntregas` o aplica enquanto o pedido não saiu noutra rota.
 - Leitura do Firestore é cobrada por DOCUMENTO, e `pedidos` só cresce (cada entrega fica). A
-  montagem (aba Rotas) lê só os pedidos ativos (`?escopo=ativos`) e, depois de uma ação, só pedidos
-  e rotas; a aba Decisões, só o pendente; a importação, só os códigos das linhas. As abas Pedidos,
+  montagem (aba Rotas) lê só os pedidos ativos (`?escopo=ativos`) e, depois de uma ação, só pedidos,
+  rotas e os clientes DELES (`/api/clientes/por-ids` — o cliente velho na tela tirava telefone e
+  "como chegar" do PDF); a aba Decisões, só o pendente; a importação, só os códigos das linhas. As abas Pedidos,
   Clientes e Romaneios ainda leem tudo — paginação ali é dívida com prazo, não melhoria.

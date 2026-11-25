@@ -1,4 +1,4 @@
-import { normalizar, type ModoDaRota, type UltimaMarcacao } from '@rota/shared';
+import { diaEmAlagoas, normalizar, type ModoDaRota, type UltimaMarcacao } from '@rota/shared';
 
 /**
  * Rota PRÓPRIA ou AUTOMATIZADA — a escolha do motorista, por rota.
@@ -29,6 +29,41 @@ export function lerModo(rotaId: string): ModoDaRota | null {
 export function gravarModo(rotaId: string, modo: ModoDaRota): void {
   try {
     localStorage.setItem(CHAVE(rotaId), modo);
+  } catch {
+    // Sem armazenamento a escolha vale enquanto o app estiver aberto.
+  }
+}
+
+const CHAVE_ESCOLHIDA = 'rota:escolhida';
+
+/**
+ * A rota (e a aba) que ele abriu à mão. Na memória só, ela morria com a página
+ * — o Android mata o PWA no WhatsApp do recibo — e na volta a tela abria em
+ * OUTRA rota do dia (a publicada por último), no meio do trabalho.
+ *
+ * Só no MESMO dia: a escolha de ontem abria, de manhã, a rota de ontem já
+ * concluída (aba Fechadas) no lugar da de hoje.
+ */
+export function lerRotaEscolhida(hoje: string = diaEmAlagoas()): { id: string | null; aba: 'abertas' | 'fechadas' } {
+  try {
+    const m = JSON.parse(localStorage.getItem(CHAVE_ESCOLHIDA) ?? 'null') as {
+      id?: unknown;
+      aba?: unknown;
+      dia?: unknown;
+    } | null;
+    if (!m || m.dia !== hoje) return { id: null, aba: 'abertas' };
+    return {
+      id: typeof m.id === 'string' ? m.id : null,
+      aba: m.aba === 'fechadas' ? 'fechadas' : 'abertas',
+    };
+  } catch {
+    return { id: null, aba: 'abertas' };
+  }
+}
+
+export function gravarRotaEscolhida(id: string | null, aba: 'abertas' | 'fechadas', hoje: string = diaEmAlagoas()): void {
+  try {
+    localStorage.setItem(CHAVE_ESCOLHIDA, JSON.stringify({ id, aba, dia: hoje }));
   } catch {
     // Sem armazenamento a escolha vale enquanto o app estiver aberto.
   }

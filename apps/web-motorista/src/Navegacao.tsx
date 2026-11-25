@@ -14,6 +14,8 @@ import {
   pontoDoEnderecoAntes,
   rumoEmGraus,
   telefoneDaParada,
+  pontoDaParada,
+  podeTerWhatsApp,
   type ParametrosAviso,
   type GeoPonto,
   type ParadaRota,
@@ -30,6 +32,7 @@ import { usePosicao, type LeituraGps } from './usePosicao';
 import { useCompartilharPosicao } from './useCompartilharPosicao';
 import { useBussola } from './useBussola';
 import { GravadorTrilha } from './gravadorTrilha';
+import { apagarGravacao, guardarGravacao, lerGravacao } from './gravacaoGuardada';
 import { confirmarPin, recalcularTracado, salvarTrilhaBruta } from './servicoMapeamento';
 import { registrarAviso, registrarChegada } from './servicoEntrega';
 import { criarDetectorChegada, PRECISAO_MAXIMA_CHEGADA_M } from './chegada';
@@ -103,9 +106,7 @@ export function Navegacao({
   const telefone = telefoneDaParada(parada.telefone, cliente?.telefone);
   // Entrega no local escolhido pelo escritório (8.4) é ESSE ponto, não a casa
   // da cliente: navegar até o pin dela levava ao lugar errado.
-  const pinDoCliente = parada.entregaEmOutroLocal
-    ? parada.coordenada
-    : (cliente?.coordenada ?? parada.coordenada);
+  const pinDoCliente = pontoDaParada(parada, cliente);
   // Destino sem ponto confiável (rural/aproximado) grava trilha sozinho e pede
   // o pin no CHEGUEI — o caminho de terra que o mapa não tem. Sem o doc do
   // cliente (cache frio) vale a flag da rota publicada.
@@ -134,20 +135,24 @@ export function Navegacao({
   const [gravando, setGravando] = useState(false);
   const [pontosGravados, setPontosGravados] = useState(0);
   useEffect(() => {
-    if (precisaMapear && !gravadorRef.current) iniciarGravacao();
+    // A gravação desta parada que a página morta deixou (WhatsApp do aviso)
+    // continua — inclusive a manual ("⏺ Gravar caminho").
+    if (gravadorRef.current) return;
+    if (precisaMapear || lerGravacao(rota.id, parada.pedidoId)) iniciarGravacao();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [precisaMapear]);
   useEffect(() => {
     if (!leitura || !gravando || !gravadorRef.current) return;
     if (gravadorRef.current.registrar(leitura)) {
       setPontosGravados(gravadorRef.current.quantidade);
+      guardarGravacao(rota.id, parada.pedidoId, gravadorRef.current.estado);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leitura]);
 
   function iniciarGravacao() {
-    gravadorRef.current = new GravadorTrilha(parametros);
-    setPontosGravados(0);
+    gravadorRef.current = new GravadorTrilha(parametros, lerGravacao(rota.id, parada.pedidoId));
+    setPontosGravados(gravadorRef.current.quantidade);
     setGravando(true);
   }
 
@@ -224,6 +229,11 @@ export function Navegacao({
   useEffect(() => {
     if (!leitura) return;
     if (parada.status !== 'em_rota' || parada.chegouEm) return;
+    // Local a confirmar: o pin é o ponto do ENDEREÇO, que pode ser a casa
+    // antiga. Parado ali perguntando a um vizinho, a "chegada" ficava gravada
+    // — e a verdadeira, mais adiante, nunca a substituía. Aqui quem diz que
+    // chegou é o CHEGUEI.
+    if (precisaConfirmar) return;
     if (detectorChegadaRef.current.registrar(distanciaAoPin, leitura.precisaoM, Date.now())) {
       registrarChegada(rota, parada.pedidoId);
     }
@@ -251,7 +261,16 @@ export function Navegacao({
     if (pinAjustado && precisaoDoPin === null) return; // arrastado à mão
     const melhor = precisaoDoPin === null || leitura.precisaoM < precisaoDoPin;
     const jaBoa = precisaoDoPin !== null && precisaoDoPin <= parametros.precisaoMaximaM;
-    if (!pinAjustado || (melhor && !jaBoa)) {
+    // Congelada, só uma leitura BOA que a DESMENTE a move (mais longe que as
+    // duas precisões somadas — a régua de `leituraParaOLocal`): ele parou o
+    // carro, tocou CHEGUEI e subiu 150 m a pé até a porta; o pin ficava no
+    // carro e virava "mapeado" ali. O jitter, que cabe nas precisões, não move.
+    const desmentida =
+      jaBoa &&
+      pinAjustado !== null &&
+      leitura.precisaoM <= parametros.precisaoMaximaM &&
+      distanciaEmMetros(pinAjustado, leitura) > precisaoDoPin + leitura.precisaoM;
+    if (!pinAjustado || (melhor && !jaBoa) || desmentida) {
       setPinAjustado({ lat: leitura.lat, lng: leitura.lng });
       setPrecisaoDoPin(leitura.precisaoM);
     }
@@ -366,6 +385,7 @@ export function Navegacao({
   function encerrarGravacao(salvar: boolean) {
     const gravacao = gravadorRef.current?.finalizar();
     gravadorRef.current = null;
+    apagarGravacao(rota.id, parada.pedidoId);
     setGravando(false);
     setPerguntaReaprendizado(false);
     if (salvar && gravacao && gravacao.pontos.length >= 2) {
@@ -424,6 +444,9 @@ export function Navegacao({
   // Fechar no meio de uma gravação descarta o rastro — nunca em silêncio.
   function fechar() {
     if (!confirmarDescarteDaGravacao('Fechar')) return;
+    // Descartada de fato: a guardada no aparelho sai junto, senão voltava ao
+    // reabrir a parada.
+    if (gravando) encerrarGravacao(false);
     aoFechar();
   }
 
@@ -436,6 +459,7 @@ export function Navegacao({
    */
   function trocarPara(pedidoId: string) {
     if (!confirmarDescarteDaGravacao('Trocar de parada')) return;
+    if (gravando) encerrarGravacao(false);
     aoTrocarParada(pedidoId);
   }
 
@@ -573,7 +597,8 @@ export function Navegacao({
             botão só aparece quando há um minuto de verdade para dizer, ou
             quando o destino já está perto o bastante para "em instantes" ser
             honesto. Para o resto do dia existe o aviso com janela, na lista. */}
-        {!chegou && telefone && podeAvisarChegada && (
+        {/* Só em celular: wa.me para fixo não chega, e o aviso ficava gravado. */}
+        {!chegou && telefone && podeTerWhatsApp(telefone) && podeAvisarChegada && (
           <a
             className={`avisar${parada.avisadoEm ? ' feito' : ''}`}
             href={linkWhatsApp(
@@ -615,7 +640,16 @@ export function Navegacao({
                 ⏺ Gravar caminho
               </button>
             )}
-            <button className="confirmar" onClick={() => setChegou(true)}>
+            <button
+              className="confirmar"
+              onClick={() => {
+                setChegou(true);
+                // Sem o detector (local a confirmar), a chegada é este toque.
+                if (precisaConfirmar && parada.status === 'em_rota' && !parada.chegouEm) {
+                  registrarChegada(rota, parada.pedidoId);
+                }
+              }}
+            >
               CHEGUEI
             </button>
           </div>

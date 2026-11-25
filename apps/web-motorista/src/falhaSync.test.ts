@@ -73,6 +73,26 @@ test('conferência da fila na abertura: o que a rota do SERVIDOR diz do que este
   assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p1' }], null), ['registro']);
 });
 
+test('ENTREGUE do app vencido por "não entregue" do painel pede a conferência', () => {
+  // O escritório deu a baixa antes de o celular sincronizar: a parada diz
+  // "insucesso" (não "em rota"), e a conferência calava — o pedido entregue
+  // ficava na montagem.
+  const baixa = { em: '2026-11-17T20:00:00Z', por: 'admin' };
+  const rota = {
+    paradas: [
+      { pedidoId: 'p1', status: 'insucesso', baixaNoPainel: baixa },
+      { pedidoId: 'p2', status: 'insucesso' },
+    ],
+  };
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p1', resultado: 'entregue' }], rota), ['confirmacao']);
+  // Ausente dele e "não entregue" do painel dizem o mesmo.
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p1', resultado: 'insucesso' }], rota), []);
+  // Insucesso registrado pelo próprio app: nada a conferir.
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p2', resultado: 'entregue' }], rota), []);
+  // Guardada antes do campo `resultado`: como antes.
+  assert.deepEqual(falhasDasEnviadas([{ pedidoId: 'p1' }], rota), []);
+});
+
 test('a lista guardada de confirmações não cresce para sempre', () => {
   const agora = Date.parse('2026-11-17T12:00:00Z');
   const velha = { rotaId: 'r', pedidoId: 'a', em: agora - 8 * 86_400_000 };

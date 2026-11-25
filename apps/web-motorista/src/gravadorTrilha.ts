@@ -17,10 +17,26 @@ export class GravadorTrilha {
   private static readonly MAXIMO_DE_PONTOS = 5000;
 
   private pontos: PontoTrilha[] = [];
-  readonly iniciadaEm = new Date().toISOString();
+  readonly iniciadaEm: string;
 
-  /** Parâmetros de gravação (mesclados de config/geral); padrão se não passados. */
-  constructor(private readonly parametros: ParametrosTrilha = PARAMETROS_TRILHA_PADRAO) {}
+  /**
+   * Parâmetros de gravação (mesclados de config/geral); padrão se não passados.
+   * `retomada`: a gravação desta parada guardada no aparelho (ver
+   * `gravacaoGuardada.ts`) — a página morreu no meio e ela continua de onde
+   * parou.
+   */
+  constructor(
+    private readonly parametros: ParametrosTrilha = PARAMETROS_TRILHA_PADRAO,
+    retomada?: { pontos: PontoTrilha[]; iniciadaEm: string } | null,
+  ) {
+    this.pontos = retomada ? retomada.pontos.slice(0, GravadorTrilha.MAXIMO_DE_PONTOS) : [];
+    this.iniciadaEm = retomada?.iniciadaEm ?? new Date().toISOString();
+  }
+
+  /** O que guardar no aparelho para retomar. */
+  get estado(): { pontos: PontoTrilha[]; iniciadaEm: string } {
+    return { pontos: this.pontos, iniciadaEm: this.iniciadaEm };
+  }
 
   /** Aplica os filtros da seção 11.1; retorna true se a leitura foi gravada. */
   registrar(leitura: LeituraGps): boolean {

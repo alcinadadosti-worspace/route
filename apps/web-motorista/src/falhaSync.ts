@@ -75,6 +75,8 @@ export interface ConfirmacaoEnviada {
   pedidoId: string;
   /** Quando foi para a fila (ms). */
   em: number;
+  /** O que ele confirmou. Ausente nas guardadas antes deste campo. */
+  resultado?: 'entregue' | 'insucesso';
 }
 
 /**
@@ -90,11 +92,17 @@ export interface ConfirmacaoEnviada {
  * - parada ainda "em rota" → o lote foi recusado ('confirmacao'; o registro
  *   de entrega pode tê-la e a API a devolve);
  * - parada fora da rota, ou a rota sumiu → o pedido saiu da rota ou foi
- *   apagado, e o registro foi recusado junto ('registro').
+ *   apagado, e o registro foi recusado junto ('registro');
+ * - ENTREGUE dele, mas a parada com "não entregue" do PAINEL → o escritório
+ *   deu a baixa antes de o celular sincronizar ('confirmacao': o registro
+ *   entra, e a API o aplica — a mercadoria foi entregue). Sem isto a
+ *   conferência via "insucesso", não "em rota", e calava: o pedido entregue
+ *   ficava na montagem para sair de novo.
  */
+type ParadaConferida = { pedidoId: string; status: string; baixaNoPainel?: unknown };
 export function falhasDasEnviadas(
-  enviadas: Array<Pick<ConfirmacaoEnviada, 'pedidoId'>>,
-  rota: { paradas: Array<{ pedidoId: string; status: string }>; excecoes?: Array<{ pedidoId: string; status: string }> } | null,
+  enviadas: Array<Pick<ConfirmacaoEnviada, 'pedidoId' | 'resultado'>>,
+  rota: { paradas: ParadaConferida[]; excecoes?: ParadaConferida[] } | null,
 ): TipoDeFalha[] {
   const todas = rota ? [...rota.paradas, ...(rota.excecoes ?? [])] : [];
   const tipos = new Set<TipoDeFalha>();
@@ -102,6 +110,9 @@ export function falhasDasEnviadas(
     const parada = todas.find((p) => p.pedidoId === e.pedidoId);
     if (!parada) tipos.add('registro');
     else if (parada.status === 'em_rota') tipos.add('confirmacao');
+    else if (e.resultado === 'entregue' && parada.status === 'insucesso' && parada.baixaNoPainel) {
+      tipos.add('confirmacao');
+    }
   }
   return [...tipos];
 }
