@@ -940,6 +940,24 @@ export async function segurarProntosEmRevisao(repo: Repositorio): Promise<number
   return alteracoes.length - pulados.length;
 }
 
+/**
+ * `segurarProntosEmRevisao` com o aviso no relatório — o fim comum de toda
+ * entrada de pedido. O pedido DIGITADO ficava de fora: abria a revisão do
+ * cliente e o pedido dela que veio no romaneio da manhã seguia pronto, na
+ * montagem, e a prévia que o incluísse era recusada inteira.
+ */
+export async function segurarProntosEAvisar(repo: Repositorio, relatorio: RelatorioImportacao): Promise<void> {
+  const segurados = await segurarProntosEmRevisao(repo);
+  if (segurados === 0) return;
+  relatorio.pendentesDeDecisao += segurados;
+  relatorio.alertas.push({
+    clienteId: 'endereco-em-revisao',
+    // O painel mostra "<nome>: <mensagem>".
+    nome: 'Endereço mudou',
+    mensagem: `${segurados} pedido(s) que já estavam prontos foram para a aba Decisões: o endereço do cliente mudou, e a rota sairia com o endereço novo e o ponto do antigo.`,
+  });
+}
+
 export { ehEnderecoRural };
 
 /**

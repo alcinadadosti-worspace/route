@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { clienteIdDeDocumento, mascararDocumento, notaDaChaveDeAcesso } from './documento.js';
-import { ehCelular, normalizarTelefone, linkWhatsApp, telefoneDaParada, telefoneLegivel } from './telefone.js';
+import { ehCelular, normalizarTelefone, linkWhatsApp, podeTerWhatsApp, telefoneDaParada, telefoneLegivel } from './telefone.js';
 import {
   ehEnderecoRural,
   enderecosDivergem,
@@ -227,6 +227,12 @@ test('celular: DDD + 9 + 8 dígitos', () => {
   assert.equal(ehCelular('+5582999887766'), true);
   assert.equal(ehCelular('+558233334444'), false);
   assert.equal(ehCelular(null), false);
+  // WhatsApp: celular novo e o ANTIGO de 8 dígitos (6–9); fixo (2–5) não.
+  assert.equal(podeTerWhatsApp('+5582999887766'), true);
+  assert.equal(podeTerWhatsApp('+558299887766'), true);
+  assert.equal(podeTerWhatsApp('+558288887766'), true);
+  assert.equal(podeTerWhatsApp('+558233334444'), false);
+  assert.equal(podeTerWhatsApp(null), false);
 });
 
 test('telefone legível: +55 vira (DDD) número; o resto passa como veio', () => {

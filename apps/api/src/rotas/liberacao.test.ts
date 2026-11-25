@@ -146,6 +146,30 @@ test('retirada com GPS no cadastro, liberada, já sai com ponto — sem a busca 
   assert.equal(c.statusMapeamento, 'geocodificado');
 });
 
+test('liberar não troca pelo GPS do cadastro o local que o motorista confirmou no meio', async () => {
+  const repo = new RepositorioMemoria();
+  await importarPlanilha(
+    'd.xlsx',
+    xlsx([{ ...BASE, CodigoPedido: '536361206', Pessoa: '3', 'Tipo de Entrega': 'Retirar na central de serviços', Complemento: '61 -10.286906,-36.549603' }]),
+    repo,
+  );
+  const porta = { lat: -10.3, lng: -36.55 };
+  const lerAntes = repo.clientesPorIds.bind(repo);
+  repo.clientesPorIds = async (ids) => {
+    const lidos = await lerAntes(ids);
+    // Entre a leitura e a gravação, o motorista confirma o local dela.
+    const c = (await repo.obterCliente('3'))!;
+    await repo.salvarCliente('3', { ...c, coordenada: porta, statusMapeamento: 'mapeado' });
+    return lidos;
+  };
+  const r = await alterarLiberacao(repo, ['536361206'], 'liberar', 'admin-1');
+  assert.ok(r.ok);
+  const c = (await repo.obterCliente('3'))!;
+  assert.deepEqual(c.coordenada, porta);
+  assert.equal(c.statusMapeamento, 'mapeado');
+  assert.equal((await repo.obterPedido('536361206'))!.status, 'pronto_para_rota');
+});
+
 test('liberado com endereço em revisão aparece na decisão e a resposta o solta', async () => {
   // Ia para "aguardando decisão" sem `enderecoAnterior`: a aba Decisões não
   // desenhava nada e a resposta recusava — preso, sem tela que o soltasse.

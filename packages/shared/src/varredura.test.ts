@@ -21,6 +21,13 @@ test('o número da CASA decide, não o texto do complemento da planilha', () => 
   assert.equal(chaveDeEndereco(E), chaveDeEndereco({ ...E, logradouro: 'Rua A' }));
 });
 
+test("a mesma cidade com e sem apóstrofo não é mudança de endereço (o ERP grava as duas)", () => {
+  const olho = { ...E, municipio: "OLHO D'ÁGUA GRANDE" };
+  assert.equal(enderecosDivergem(olho, { ...E, municipio: 'OLHO DÁGUA GRANDE' }), false);
+  assert.equal(enderecosDivergem(olho, { ...E, municipio: 'Olho d Água Grande' }), false);
+  assert.equal(enderecosDivergem(olho, { ...E, municipio: 'OLHO DAGUA DAS FLORES' }), true);
+});
+
 test('volta à fila: revisão de endereço aberta manda para Decisões; override com ponto não', () => {
   const comRevisao = { coordenada: { lat: -10, lng: -36 }, enderecoEmRevisao: E };
   assert.deepEqual(voltaParaAFila({}, comRevisao), { status: 'pendente_de_decisao', enderecoAnterior: E });

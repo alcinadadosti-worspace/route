@@ -22,3 +22,4 @@ export * from './pontoRepetido.js';
 export * from './pedidoDigitado.js';
 export * from './observacaoDaRota.js';
 export * from './localDaCliente.js';
+export * from './rotaDoMotorista.js';

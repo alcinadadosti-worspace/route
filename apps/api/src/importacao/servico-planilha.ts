@@ -116,7 +116,7 @@ export async function importarPlanilha(
  * romaneio lê para casar os nomes).
  */
 export async function importarLinhas(
-  linhas: LinhaPlanilha[],
+  linhasLidas: LinhaPlanilha[],
   repo: Repositorio,
   relatorio: RelatorioImportacao,
   opcoes: { clientesExistentes?: Array<{ id: string } & Cliente> } = {},
@@ -125,7 +125,7 @@ export async function importarLinhas(
   // (que só cresce: cada entrega fica) para conferir um romaneio de 40 linhas
   // — ou UM pedido digitado — custava o histórico todo a cada importação. Os
   // clientes continuam inteiros: o ponto repetido é procurado entre todos.
-  const codigos = linhas.flatMap((l) => [l.codigoPedido, ...(l.codigoExterno ? [l.codigoExterno] : [])]);
+  const codigos = linhasLidas.flatMap((l) => [l.codigoPedido, ...(l.codigoExterno ? [l.codigoExterno] : [])]);
   const [chaves, clientesExistentes, cancelados] = await Promise.all([
     repo.chavesDosCodigos(codigos),
     opcoes.clientesExistentes ?? repo.listarClientes(),
@@ -138,6 +138,21 @@ export async function importarLinhas(
   const clientes = new Map<string, Cliente>(
     clientesExistentes.map(({ id, ...c }) => [id, c as Cliente]),
   );
+  // A cliente de fora da base que o Admin ligou à revendedora ("É ela") — ou
+  // que um romaneio casou com a base depois — é ELA: o pedido da planilha com
+  // o código dela vai para esse cliente, como o casador do romaneio já faz.
+  // Antes a planilha criava o cliente do código, sem ponto; dali em diante o
+  // romaneio caía nele, e o pin, a trilha e o "como chegar" ficavam órfãos.
+  const ligadoAoCodigo = new Map<string, string>();
+  for (const [id, c] of clientes) {
+    if (c.codigoErp && c.codigoErp !== id && !clientes.has(c.codigoErp) && !ligadoAoCodigo.has(c.codigoErp)) {
+      ligadoAoCodigo.set(c.codigoErp, id);
+    }
+  }
+  const linhas = linhasLidas.map((l) => {
+    const ligado = ligadoAoCodigo.get(l.pessoa);
+    return ligado ? { ...l, pessoa: ligado } : l;
+  });
 
   const escritasDePedido: Array<{ colecao: 'pedidos'; id: string; dados: Pedido }> = [];
   /**
@@ -515,7 +530,9 @@ export async function importarLinhas(
         ...(status === 'pendente_de_decisao' && enderecoAnterior ? { enderecoAnterior } : {}),
         // Retirada não grava lugar no cliente, mas guarda o GPS do cadastro:
         // se for liberada para a rota, o ponto vem daqui (ver `liberacao.ts`).
-        ...(!linhaDeRota && gpsDoCadastroNaRetirada ? { pinDoCadastro: gpsDoCadastroNaRetirada } : {}),
+        ...(!linhaDeRota && gpsDoCadastroNaRetirada
+          ? { pinDoCadastro: gpsDoCadastroNaRetirada, pinDoCadastroDe: endereco }
+          : {}),
         // Também na retirada: a lista de liberação mostra o que o ERP afirma.
         ...(linha.entregueNoErp ? { entregueNoErp: { data: linha.dataEntrega } } : {}),
         ...(linha.romaneio ? { romaneio: linha.romaneio } : {}),

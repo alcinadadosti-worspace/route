@@ -64,6 +64,24 @@ async function gravarTudoOuFalhar(
   }
 }
 
+/**
+ * O texto pode ser id de documento? `documentId() in [...]` com UM valor que
+ * não pode ("540000002/1", "__1__") faz o banco recusar a consulta INTEIRA — e
+ * a importação, que consulta os códigos de todas as linhas antes de validar
+ * cada uma, virava 500 para a remessa toda em vez de recusar só a linha torta.
+ * Um código assim nunca é id gravado, então tirá-lo da consulta não muda nada.
+ */
+function podeSerIdDeDocumento(texto: string): boolean {
+  return (
+    texto.length > 0 &&
+    Buffer.byteLength(texto) <= 1500 &&
+    !texto.includes('/') &&
+    texto !== '.' &&
+    texto !== '..' &&
+    !/^__.*__$/.test(texto)
+  );
+}
+
 /** Transação recusada por ter perdido a disputa (ver `transacao`). */
 function transacaoInvalidada(erro: unknown): boolean {
   const e = erro as { code?: unknown; message?: unknown } | null;
@@ -195,11 +213,16 @@ class RepositorioFirestore implements Repositorio {
     for (let i = 0; i < unicos.length; i += 30) fatias.push(unicos.slice(i, i + 30));
     const procurados = new Set(unicos);
     const respostas = await Promise.all(
-      fatias.flatMap((fatia) => [
-        this.pedidos.where(FieldPath.documentId(), 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
-        this.pedidos.where('numeroPedido', 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
-        this.pedidos.where('codigoExterno', 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
-      ]),
+      fatias.flatMap((fatia) => {
+        const comoId = fatia.filter(podeSerIdDeDocumento);
+        return [
+          ...(comoId.length > 0
+            ? [this.pedidos.where(FieldPath.documentId(), 'in', comoId).select('numeroPedido', 'codigoExterno').get()]
+            : []),
+          this.pedidos.where('numeroPedido', 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
+          this.pedidos.where('codigoExterno', 'in', fatia).select('numeroPedido', 'codigoExterno').get(),
+        ];
+      }),
     );
     for (const r of respostas) {
       for (const d of r.docs) {
@@ -327,7 +350,7 @@ class RepositorioFirestore implements Repositorio {
   }
 
   async canceladosEntre(codigos: string[]): Promise<Set<string>> {
-    const unicos = [...new Set(codigos.filter(Boolean))];
+    const unicos = [...new Set(codigos.filter(podeSerIdDeDocumento))];
     const fatias: string[][] = [];
     for (let i = 0; i < unicos.length; i += 30) fatias.push(unicos.slice(i, i + 30));
     const respostas = await Promise.all(

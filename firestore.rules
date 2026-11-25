@@ -281,8 +281,15 @@ service cloud.firestore {
         // topo do ranking de ausências — e o registro é imutável.
         && request.resource.data.pedidoId is string
         && exists(/databases/$(database)/documents/pedidos/$(request.resource.data.pedidoId))
-        && get(/databases/$(database)/documents/pedidos/$(request.resource.data.pedidoId)).data.rotaId
-             == request.resource.data.rotaId;
+        && (get(/databases/$(database)/documents/pedidos/$(request.resource.data.pedidoId)).data.rotaId
+              == request.resource.data.rotaId
+            // Ou o pedido VOLTOU desta rota pela baixa "não entregue" do
+            // painel, dada enquanto a confirmação ainda estava na fila offline
+            // do celular. O registro é a verdade: recusado aqui, a entrega
+            // sumia e o pedido entregue voltava à montagem. A reconciliação o
+            // aplica (rotas/reconciliar.ts).
+            || get(/databases/$(database)/documents/pedidos/$(request.resource.data.pedidoId)).data
+                 .get('voltouDeRota', {}).get('rotaId', null) == request.resource.data.rotaId);
       allow update, delete: if false;
     }
   }

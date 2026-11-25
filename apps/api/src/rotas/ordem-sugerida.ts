@@ -1,4 +1,4 @@
-import { validarGeoPonto, type GeoPonto } from '@rota/shared';
+import { pontoDaParada, validarGeoPonto, type GeoPonto } from '@rota/shared';
 import { FORMATO_ROTA_ID } from './comum.js';
 import { ordemRotaAberta } from './rota-aberta.js';
 import { agruparMesmoLugar } from './mesmo-lugar.js';
@@ -57,15 +57,24 @@ export async function sugerirOrdemDeParadas(
   // OSRM (que dorme no plano free e custa ~1 min de cold start).
   if (pendentes.length < 2) return { ok: true, ordem: pendentes.map((p) => p.pedidoId) };
 
+  // Onde cada parada ESTÁ hoje: o local confirmado em campo (talvez noutra rota
+  // do dia, depois da publicação) manda sobre o ponto congelado na rota — a
+  // mesma regra do app. Ordenar pelo endereço velho punha a cliente da porta
+  // ao lado no fim da lista.
+  const clientes = new Map(
+    (await repo.clientesPorIds([...new Set(pendentes.map((p) => p.clienteId))])).map((c) => [c.id, c]),
+  );
+  const ponto = new Map(pendentes.map((p) => [p.pedidoId, pontoDaParada(p, clientes.get(p.clienteId))]));
+
   try {
     // Rota ABERTA (o motorista quer terminar as entregas, não voltar ao ponto
     // onde pediu o recálculo). O /trip do OSRM não resolve isso — responde
     // NotImplemented —, então a ordem sai da matriz de durações do /table.
-    const duracoes = await osrm.table([origem, ...pendentes.map((p) => p.coordenada)]);
+    const duracoes = await osrm.table([origem, ...pendentes.map((p) => ponto.get(p.pedidoId)!)]);
     // Os pedidos da mesma casa seguidos também aqui (ver mesmo-lugar.ts).
     const ordem = agruparMesmoLugar(
       ordemRotaAberta(duracoes).map((i) => pendentes[i]!),
-      (p) => p.coordenada,
+      (p) => ponto.get(p.pedidoId)!,
       (p) => p.clienteId,
     );
     return { ok: true, ordem: ordem.map((p) => p.pedidoId) };

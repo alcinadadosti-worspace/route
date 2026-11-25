@@ -86,6 +86,54 @@ test('retirada com GPS do cadastro e cliente sem ponto: o ponto vem junto e ela 
   if (comPonto.ok) assert.equal(comPonto.pontoDoCliente, undefined);
 });
 
+test('retirada liberada NÃO traz de volta o GPS do cadastro que o Admin descartou', () => {
+  // "Refazer ponto" tirou o pin errado; a retirada guardada antes (ou depois)
+  // trazia o mesmo GPS, e liberar o gravava de novo como ponto exato.
+  const gps = { lat: -9.6605, lng: -36.6502 };
+  const r = liberarParaRota(
+    pedido('retirada', { pinDoCadastro: { lat: -9.660500001, lng: -36.6502 } }),
+    { ...SEM_PONTO, pontoDescartado: gps },
+    MARCA,
+  );
+  assert.ok(r.ok);
+  if (r.ok) {
+    assert.equal(r.pontoDoCliente, undefined);
+    assert.equal(r.pedido.status, 'pendente_de_mapeamento');
+  }
+  // Outro GPS (o cadastro foi corrigido no ERP) vale.
+  const corrigido = liberarParaRota(
+    pedido('retirada', { pinDoCadastro: { lat: -9.7, lng: -36.6 } }),
+    { ...SEM_PONTO, pontoDescartado: gps },
+    MARCA,
+  );
+  assert.ok(corrigido.ok);
+  if (corrigido.ok) assert.deepEqual(corrigido.pontoDoCliente, { lat: -9.7, lng: -36.6 });
+});
+
+test('retirada liberada não leva o GPS da CASA do cadastro para o cliente entregue na LOJA', () => {
+  const casa = { logradouro: 'SITIO BOA VISTA', numero: 'S/N', bairro: 'ZONA RURAL', municipio: 'PENEDO', uf: 'AL', cep: '' };
+  const loja = { logradouro: 'RUA DO COMERCIO', numero: '120', bairro: 'CENTRO', municipio: 'PENEDO', uf: 'AL', cep: '' };
+  const gps = { lat: -10.310452, lng: -36.620731 };
+  const naLoja = liberarParaRota(
+    pedido('retirada', { pinDoCadastro: gps, pinDoCadastroDe: casa }),
+    { ...SEM_PONTO, enderecoFiscal: loja },
+    MARCA,
+  );
+  assert.ok(naLoja.ok);
+  if (naLoja.ok) {
+    assert.equal(naLoja.pontoDoCliente, undefined);
+    assert.equal(naLoja.pedido.status, 'pendente_de_mapeamento');
+  }
+  // O mesmo endereço (escrito de outro jeito) vale.
+  const naCasa = liberarParaRota(
+    pedido('retirada', { pinDoCadastro: gps, pinDoCadastroDe: casa }),
+    { ...SEM_PONTO, enderecoFiscal: { ...casa, logradouro: 'Sítio Boa Vista' } },
+    MARCA,
+  );
+  assert.ok(naCasa.ok);
+  if (naCasa.ok) assert.deepEqual(naCasa.pontoDoCliente, gps);
+});
+
 test('liberar recusa o que não está fora da montagem', () => {
   for (const s of ['pronto_para_rota', 'em_rota', 'entregue', 'insucesso'] as const) {
     const r = liberarParaRota(pedido(s), COM_PONTO, MARCA);

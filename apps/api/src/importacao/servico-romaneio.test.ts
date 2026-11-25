@@ -531,6 +531,92 @@ test('pedido DIGITADO: a linha da folha entra como no PDF (casa com o cliente), 
   assert.equal(outra.relatorio.duplicados, 1);
 });
 
+test('pedido DIGITADO com endereço novo segura também o pedido dela que já estava pronto', async () => {
+  // O romaneio da manhã trouxe P1 no endereço confirmado; à tarde o Admin
+  // digita P2 dela no endereço novo. A revisão abria só para P2, e P1 seguia
+  // pronto na montagem — com o endereço novo no cadastro e o ponto do antigo.
+  const repo = new RepositorioMemoria();
+  await repo.salvarCliente('70000001', cliente());
+  await importarRomaneiosLidos([{ romaneio: romaneio([linha()]), codCd: '684' }], repo, relatorioVazio());
+  assert.equal((await repo.obterPedido('530000001'))?.status, 'pronto_para_rota');
+
+  const r = await importarPedidoDigitado(
+    repo,
+    {
+      cdId: 'palmeira',
+      notaFiscal: '190002',
+      cep: '57750000',
+      nome: 'JOANA BATISTA DA SILVA',
+      pedido: '530000002',
+      bairro: 'CENTRO',
+      cidade: 'QUEBRANGULO',
+      endereco: 'RUA NOVA, 99, CASA-PERTO DA IGREJA',
+    },
+    'admin-1',
+  );
+  assert.ok(r.ok);
+  assert.equal((await repo.obterPedido('530000002'))?.status, 'pendente_de_decisao');
+  assert.equal((await repo.obterPedido('530000001'))?.status, 'pendente_de_decisao');
+  assert.equal(r.relatorio.pendentesDeDecisao, 2);
+  assert.ok(r.relatorio.alertas.some((a) => a.nome === 'Endereço mudou'));
+});
+
+test('planilha do ERP com o código da cliente que o Admin ligou ("É ela") vai para ELA, sem duplicar', async () => {
+  const repo = new RepositorioMemoria();
+  const fora = (pedido: string): Romaneio =>
+    romaneio([
+      linha({
+        pedido,
+        notaFiscal: Number(pedido.slice(-6)),
+        nome: 'MARIA DAS DORES LIMA',
+        bairro: 'POVOADO SERRA',
+        endereco: 'SITIO PEDRA BRANCA, S/N, CASA-DEPOIS DA CAPELA',
+      }),
+    ]);
+  // Fora da base: o romaneio cria o cliente pelo hash da porta.
+  await importarRomaneiosLidos([{ romaneio: fora('530000001'), codCd: '684' }], repo, relatorioVazio());
+  const h = (await repo.listarClientes()).find((c) => c.nome === 'MARIA DAS DORES LIMA')!.id;
+  // O motorista confirma o local; o Admin reconhece a revendedora.
+  await repo.atualizarCliente(h, { coordenada: { lat: -9.3311, lng: -36.4822 }, statusMapeamento: 'mapeado' });
+  assert.equal((await salvarDadosDoCliente(repo, h, { codigo: '70012345' })).ok, true);
+
+  const bloco = blocoDoRomaneio(
+    linha({ bairro: 'POVOADO SERRA', endereco: 'SITIO PEDRA BRANCA, S/N, CASA-DEPOIS DA CAPELA' }),
+  );
+  const daPlanilha: LinhaPlanilha = {
+    codigoPedido: '540000001',
+    notaFiscal: 300001,
+    pessoa: '70012345',
+    nome: 'MARIA DAS DORES LIMA',
+    papel: 'Revendedor',
+    quantidadeMateriais: 3,
+    valor: 100,
+    tipoEntrega: 'rota',
+    tipoEntregaBruto: 'No endereço de entrega',
+    cancelada: false,
+    entregueNoErp: false,
+    dataEntrega: null,
+    enderecoCadastro: bloco,
+    enderecoEntrega: bloco,
+    telefone: null,
+    estrutura: '1515',
+    codCd: '684',
+    lote: null,
+    volumes: 1,
+    pesoBrutoKg: 1,
+    emitidoEm: '2026-11-10T00:00:00-03:00',
+  };
+  await importarLinhas([daPlanilha], repo, relatorioVazio());
+  assert.equal(await repo.obterCliente('70012345'), null, 'não nasce um segundo cliente, sem ponto');
+  assert.equal((await repo.obterPedido('540000001'))?.clienteId, h);
+
+  // E o romaneio seguinte continua nela, com o local confirmado.
+  await importarRomaneiosLidos([{ romaneio: fora('530000002'), codCd: '684' }], repo, relatorioVazio());
+  const p = await repo.obterPedido('530000002');
+  assert.equal(p?.clienteId, h);
+  assert.equal(p?.status, 'pronto_para_rota');
+});
+
 test('pedido DIGITADO: campo errado ou CD desconhecido não grava nada', async () => {
   const repo = new RepositorioMemoria();
   const semNome = await importarPedidoDigitado(repo, { cdId: 'palmeira', notaFiscal: '1', pedido: '530000001' }, 'admin-1');

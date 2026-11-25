@@ -547,6 +547,54 @@ test('baixa "não entregue" de pedido que o app confirmou ENTREGUE é recusada e
   assert.ok((await darBaixa(repo2, r2.rotaId, [{ pedidoId: 'p1', resultado: 'nao_entregue' }], 'admin')).ok);
 });
 
+test('"entregue" do app que chega DEPOIS da baixa "não entregue" tira o pedido da montagem', async () => {
+  // O motorista entregou sem sinal; o escritório, sem notícia, deu "não
+  // entregue" antes de o celular sincronizar. O registro chega depois (as
+  // rules o aceitam pelo `voltouDeRota`) e é a verdade.
+  const repo = await cenario();
+  const r = await publicarRota({ ...ENTRADA, pedidoIds: ['p1', 'p2'] }, repo, osrmLento(0));
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.ok((await darBaixa(repo, r.rotaId, [{ pedidoId: 'p1', resultado: 'nao_entregue' }, { pedidoId: 'p2', resultado: 'nao_entregue' }], 'admin')).ok);
+  assert.equal((await repo.obterPedido('p1'))!.status, 'pronto_para_rota');
+
+  const registro = { rotaId: r.rotaId, posicaoConfirmacao: null, gravadaPor: 'motorista-demo' };
+  repo.entregas.push(
+    { ...registro, pedidoId: 'p1', clienteId: 'c1', resultado: 'entregue', confirmadaEm: '2026-10-16T10:00:00Z', recebidoPor: 'ANA' },
+    // Ausente que chega depois não muda nada: a baixa já disse isso.
+    { ...registro, pedidoId: 'p2', clienteId: 'c2', resultado: 'ausente', confirmadaEm: '2026-10-16T10:30:00Z' },
+  );
+  const rota0 = (await repo.obterRota(r.rotaId))!;
+  assert.ok(await sinalDeConfirmacaoPerdida(rota0.paradas, () => repo.contarEntregasDaRota(r.rotaId)), 'a rota fechada acende o sinal');
+
+  assert.deepEqual(await reconciliarComEntregas(repo, r.rotaId), { ok: true, aplicadas: 1 });
+  const rota = (await repo.obterRota(r.rotaId))!;
+  assert.deepEqual(rota.paradas.map((p) => [p.status, Boolean(p.baixaNoPainel)]), [
+    ['entregue', false],
+    ['insucesso', true],
+  ]);
+  assert.equal(rota.paradas[0]!.recebidoPor, 'ANA');
+  const p1 = (await repo.obterPedido('p1'))!;
+  assert.equal(p1.status, 'entregue');
+  assert.equal(p1.rotaId, r.rotaId);
+  assert.equal(p1.voltouDeRota ?? null, null);
+  assert.equal((await repo.obterPedido('p2'))!.status, 'pronto_para_rota');
+  assert.deepEqual(await reconciliarComEntregas(repo, r.rotaId), { ok: true, aplicadas: 0 });
+
+  // Já saiu em OUTRA rota: não se mexe — soltaria a outra.
+  const repo2 = await cenario();
+  const r2 = await publicarRota({ ...ENTRADA, pedidoIds: ['p1'] }, repo2, osrmLento(0));
+  assert.ok(r2.ok);
+  if (!r2.ok) return;
+  assert.ok((await darBaixa(repo2, r2.rotaId, [{ pedidoId: 'p1', resultado: 'nao_entregue' }], 'admin')).ok);
+  const r3 = await publicarRota({ ...ENTRADA, pedidoIds: ['p1'] }, repo2, osrmLento(0));
+  assert.ok(r3.ok);
+  if (!r3.ok) return;
+  repo2.entregas.push({ ...registro, rotaId: r2.rotaId, pedidoId: 'p1', clienteId: 'c1', resultado: 'entregue', confirmadaEm: '2026-10-16T10:00:00Z' });
+  assert.deepEqual(await reconciliarComEntregas(repo2, r2.rotaId), { ok: true, aplicadas: 0 });
+  assert.equal((await repo2.obterPedido('p1'))!.rotaId, r3.rotaId);
+});
+
 test('sinal de confirmação perdida: duplicata não liga para sempre, baixa no painel não esconde', async () => {
   const contar = (n: number) => async () => n;
   const baixa = { em: '2026-10-29T10:00:00-03:00', por: 'admin' };

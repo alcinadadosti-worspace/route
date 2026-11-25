@@ -42,6 +42,17 @@ export function ehCelular(telefone: string | null | undefined): boolean {
   return !!telefone && /^\+55\d{2}9\d{8}$/.test(telefone);
 }
 
+/**
+ * O número pode ter WhatsApp? Celular de 9 dígitos, ou o celular ANTIGO, de 8
+ * começando por 6–9 — o ERP guarda muitos assim (189 de 1.171 clientes em
+ * 17/11/2026), e em Alagoas o WhatsApp de muita gente ainda é o de 8. Fora fica
+ * o FIXO (8 dígitos começando por 2–5): wa.me para ele abre uma conversa que
+ * não chega, e o app gravava "avisado" e "recibo enviado".
+ */
+export function podeTerWhatsApp(telefone: string | null | undefined): boolean {
+  return !!telefone && (ehCelular(telefone) || /^\+55\d{2}[6-9]\d{7}$/.test(telefone));
+}
+
 /** `+5582999990000` → `(82) 99999-0000`. O que não reconhece passa como veio. */
 export function telefoneLegivel(e164: string | null | undefined): string | null {
   if (!e164) return null;

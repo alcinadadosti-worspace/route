@@ -9,6 +9,7 @@ import {
   leituraParaOLocal,
   modoSugerido,
   paradaPrecisaConfirmarLocal,
+  pontoDaParada,
   progressoDoMapeamento,
   type LeituraDoLocal,
 } from './localDaCliente.js';
@@ -229,4 +230,13 @@ test('modo sugerido: automatizada só com a maior parte dos locais confirmada', 
   assert.equal(modoSugerido(33, 42), 'propria');
   assert.equal(modoSugerido(34, 42), 'automatizada');
   assert.equal(modoSugerido(0, 0), 'propria');
+});
+
+test('onde é a parada: o local da cliente manda, menos na entrega em outro local', () => {
+  const publicado = { lat: -9.4, lng: -36.6 };
+  const casa = { lat: -9.42, lng: -36.62 };
+  assert.deepEqual(pontoDaParada({ coordenada: publicado }, { coordenada: casa }), casa);
+  assert.deepEqual(pontoDaParada({ coordenada: publicado }, null), publicado);
+  assert.deepEqual(pontoDaParada({ coordenada: publicado }, { coordenada: null }), publicado);
+  assert.deepEqual(pontoDaParada({ coordenada: publicado, entregaEmOutroLocal: true }, { coordenada: casa }), publicado);
 });

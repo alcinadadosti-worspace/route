@@ -28,8 +28,13 @@ export function ehEnderecoRural(endereco: EnderecoFiscal): boolean {
  * para a decisão do Admin Estoque em vez de roteirizar no palpite (seção 8.4).
  */
 export function enderecosDivergem(a: EnderecoFiscal, b: EnderecoFiscal): boolean {
-  const campos = ['logradouro', 'bairro', 'municipio', 'uf'] as const;
+  const campos = ['logradouro', 'bairro', 'uf'] as const;
   if (campos.some((c) => normalizar(a[c] ?? '') !== normalizar(b[c] ?? ''))) return true;
+  // A cidade pela chave de cidade: o próprio ERP grava "OLHO D'ÁGUA GRANDE"
+  // (312 pedidos de 2026) e "OLHO DÁGUA GRANDE" (55, CD Penedo). Com
+  // `normalizar`, a mesma casa na outra grafia abria revisão de endereço,
+  // mandava o pedido para Decisões e descartava o pin do cadastro.
+  if (chaveDeMunicipio(a.municipio ?? '') !== chaveDeMunicipio(b.municipio ?? '')) return true;
   // O NÚMERO DA CASA, não o texto: na planilha o "número" é o complemento
   // inteiro ("149 CASA", "149 PRÓXIMO AO MERCADINHO"), e o mesmo endereço
   // escrito de dois jeitos abria uma revisão falsa que prendia o pedido na aba

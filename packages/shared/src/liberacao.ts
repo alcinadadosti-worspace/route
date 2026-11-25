@@ -1,5 +1,7 @@
 import { statusForaDeRota } from './despacho.js';
-import type { Cliente, GeoPonto, Pedido, StatusPedido } from './tipos.js';
+import { enderecosDivergem } from './endereco.js';
+import { chaveDePonto } from './pontoRepetido.js';
+import type { Cliente, EnderecoFiscal, GeoPonto, Pedido, StatusPedido } from './tipos.js';
 
 /**
  * O que fica FORA da montagem por causa do ERP, e como volta para ela.
@@ -40,14 +42,30 @@ export type ResultadoLiberacao =
 
 export function liberarParaRota(
   pedido: Pedido,
-  cliente: Pick<Cliente, 'coordenada' | 'enderecoEmRevisao'> | null,
+  cliente:
+    | (Pick<Cliente, 'coordenada' | 'enderecoEmRevisao' | 'pontoDescartado'> & { enderecoFiscal?: EnderecoFiscal })
+    | null,
   marca: { em: string; por: string },
 ): ResultadoLiberacao {
   if (pedido.status !== 'retirada' && pedido.status !== 'entregue_no_erp') {
     return { ok: false, motivo: `está como ${pedido.status} — não está fora da montagem` };
   }
   const comRota: Pedido = { ...pedido, modoEntrega: 'rota' };
-  const pontoDoCliente = !cliente?.coordenada && pedido.pinDoCadastro ? pedido.pinDoCadastro : undefined;
+  // Nunca o ponto que o Admin DESCARTOU ("refazer ponto"): o GPS errado do
+  // cadastro, guardado na retirada, voltava como ponto exato ao liberar.
+  const descartado =
+    pedido.pinDoCadastro != null &&
+    cliente?.pontoDescartado != null &&
+    chaveDePonto(cliente.pontoDescartado) === chaveDePonto(pedido.pinDoCadastro);
+  // Nem o GPS de OUTRO endereço: a retirada guarda o do cadastro (a casa), e
+  // o cliente pode ser entregue noutro (a loja) — o pedido da loja ia pronto
+  // para a casa, com cara de ponto exato.
+  const deOutroLugar =
+    pedido.pinDoCadastroDe != null &&
+    cliente?.enderecoFiscal != null &&
+    enderecosDivergem(cliente.enderecoFiscal, pedido.pinDoCadastroDe);
+  const pontoDoCliente =
+    !cliente?.coordenada && pedido.pinDoCadastro && !descartado && !deOutroLugar ? pedido.pinDoCadastro : undefined;
   // Pergunta de endereço em aberto vai para a aba Decisões, como na
   // importação: soltar direto mandaria o caminhão ao ponto do endereço ANTIGO.
   // O pedido leva o `enderecoAnterior`: é por ele que a aba desenha o cartão e

@@ -15,6 +15,7 @@ import {
 } from './romaneio.js';
 import { codCdDoCd, importarLinhas, relatorioVazio } from './servico-planilha.js';
 import { clienteACompletar } from './dados-cliente.js';
+import { segurarProntosEAvisar } from './servico.js';
 import type { Repositorio } from '../db/repositorio.js';
 
 /**
@@ -90,6 +91,8 @@ export async function importarPedidoDigitado(
     repo,
     relatorio,
   );
+  // O fim que a rota de importação faz para as outras origens.
+  await segurarProntosEAvisar(repo, relatorio);
   return { ok: true, relatorio };
 }
 

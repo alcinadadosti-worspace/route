@@ -18,6 +18,22 @@ import type { Cliente, GeoPonto, ResultadoEntrega, StatusMapeamento } from './ti
  * QUANDO essa posição vira o local da cliente — e quando não pode virar.
  */
 
+/**
+ * ONDE é a parada: o local da cliente (o confirmado em campo, ou o achado
+ * depois da publicação) manda sobre o ponto congelado na publicação; a entrega
+ * no local escolhido pelo escritório (8.4) é ESSE ponto. A navegação já usava
+ * esta ordem, mas a lista ("Mais perto de mim") e o mapa usavam o da
+ * publicação: com o local confirmado noutra rota do dia, a cliente na frente
+ * dele aparecia a 2 km, e outra era a "PRÓXIMA".
+ */
+export function pontoDaParada<P extends GeoPonto | null>(
+  parada: { coordenada: P; entregaEmOutroLocal?: boolean },
+  cliente: Pick<Cliente, 'coordenada'> | null | undefined,
+): GeoPonto | P {
+  if (parada.entregaEmOutroLocal) return parada.coordenada;
+  return cliente?.coordenada ?? parada.coordenada;
+}
+
 /** Local que o motorista confirmou em campo — o único que é verdade. */
 export function localConfirmado(status: StatusMapeamento | null | undefined): boolean {
   return status === 'mapeado';

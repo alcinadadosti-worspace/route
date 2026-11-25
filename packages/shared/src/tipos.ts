@@ -254,6 +254,12 @@ export interface Pedido {
    * 954 retiradas tinham GPS no cadastro e iriam "sem ponto".
    */
   pinDoCadastro?: GeoPonto | null;
+  /**
+   * O endereço do CADASTRO de onde veio o `pinDoCadastro`. Ele pode não ser o
+   * endereço de entrega do cliente (42 casos no ciclo 11: a casa no cadastro,
+   * a loja na entrega) — e aí o GPS dele não vale para o cliente.
+   */
+  pinDoCadastroDe?: EnderecoFiscal | null;
 }
 
 /**

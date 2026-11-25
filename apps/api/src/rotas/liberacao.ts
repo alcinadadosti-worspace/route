@@ -91,8 +91,12 @@ export async function alterarLiberacao(
   // O ponto do cadastro vai ANTES do pedido: pedido pronto com cliente sem
   // coordenada seria recusado pela montagem; cliente com ponto e pedido que
   // não chegou a mudar não faz mal nenhum — o GPS é do próprio cadastro.
-  await repo.gravarEmLote(
-    [...pontos].map(([id, dados]) => ({ colecao: 'clientes' as const, id, dados, merge: true })),
+  // Condicional: só em quem AINDA está sem ponto. O local que o motorista
+  // confirmasse entre a leitura e esta gravação virava `geocodificado` com o
+  // GPS do cadastro por cima. Pulado, o pedido sai pronto do mesmo jeito: o
+  // cliente tem ponto, e melhor.
+  await repo.atualizarClientesSe(
+    [...pontos].map(([id, dados]) => ({ id, seStatus: ['nao_mapeado' as const], dados })),
   );
   // Só grava o pedido que não mudou desde a leitura: devolver por cima de uma
   // publicação deixava o pedido "retirada" com a rota ainda o levando, e

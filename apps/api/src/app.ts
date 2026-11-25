@@ -8,7 +8,7 @@ import {
   decidirMudancaEndereco,
   refazerPontoDoCliente,
   mesclarRelatorios,
-  segurarProntosEmRevisao,
+  segurarProntosEAvisar,
   type ArquivoXml,
 } from './importacao/servico.js';
 import { importarPlanilha } from './importacao/servico-planilha.js';
@@ -23,7 +23,7 @@ import {
 import { localizarEnderecos } from './importacao/geocodificacao-lote.js';
 import { removerPedido, removerRota } from './rotas/remover.js';
 import { alterarLiberacao } from './rotas/liberacao.js';
-import { reconciliarComEntregas, sinalDeConfirmacaoPerdida } from './rotas/reconciliar.js';
+import { naoEntreguePeloPainel, reconciliarComEntregas, sinalDeConfirmacaoPerdida } from './rotas/reconciliar.js';
 import { dispensarEnderecoDesatualizado } from './importacao/endereco-desatualizado.js';
 import { darBaixa } from './rotas/baixa.js';
 import { agruparPorRegiao, diaEmAlagoas, type BaixaPedida } from '@rota/shared';
@@ -104,6 +104,8 @@ export async function criarApp({
   const conferidaSemFalta = new Map<string, string>();
   /** Última conferência das rotas FECHADAS recentes (ver o acompanhamento). */
   let fechadasConferidasEm = 0;
+  /** As fechadas da última conferência: a assinatura delas também fica. */
+  let fechadasConferidas = new Set<string>();
 
   // CORS: com `ORIGENS_PERMITIDAS` (lista separada por vírgula) só os PWAs
   // conhecidos passam — mesmo endurecimento já aplicado ao bucket do Storage.
@@ -257,16 +259,7 @@ export async function criarApp({
         mensagem: `${naFila} cliente(s) com entrega ainda sem ponto no mapa. Use o botão "Localizar endereços", acima do relatório — a busca é paga e roda em lotes, por isso não vai junto com a importação.`,
       });
     }
-    const segurados = await segurarProntosEmRevisao(repo);
-    if (segurados > 0) {
-      relatorio.pendentesDeDecisao += segurados;
-      relatorio.alertas.push({
-        clienteId: 'endereco-em-revisao',
-        // O painel mostra "<nome>: <mensagem>".
-        nome: 'Endereço mudou',
-        mensagem: `${segurados} pedido(s) que já estavam prontos foram para a aba Decisões: o endereço do cliente mudou, e a rota sairia com o endereço novo e o ponto do antigo.`,
-      });
-    }
+    await segurarProntosEAvisar(repo, relatorio);
     if (erroDeStream) {
       relatorio.rejeitados.push({
         arquivo: '(remessa interrompida)',
@@ -444,6 +437,17 @@ export async function criarApp({
 
   app.get('/api/clientes', { config: { papeis: ESCRITORIO } }, async () => repo.listarClientes());
 
+  // Só ESTES clientes — a aba Rotas, depois de uma ação, relê os clientes dos
+  // pedidos ativos e das rotas abertas (telefone completado, local confirmado
+  // em campo, cliente novo da importação), não os ~1.200.
+  app.post('/api/clientes/por-ids', { config: { papeis: ESCRITORIO } }, async (req, reply) => {
+    const { ids } = (req.body ?? {}) as { ids?: unknown };
+    if (!Array.isArray(ids) || ids.length > 1000 || ids.some((id) => typeof id !== 'string' || !ID_DE_CLIENTE.test(id))) {
+      return reply.code(400).send({ erro: 'Lista de clientes inválida' });
+    }
+    return repo.clientesPorIds([...new Set(ids as string[])]);
+  });
+
   // RF-23: descarta o ponto do cliente e reclassifica pelo endereço atual.
   // Fecha o beco sem saída do pin errado — uma vez `mapeado`, o app do
   // motorista não oferece mais o ajuste (ver refazerPontoDoCliente).
@@ -569,9 +573,14 @@ export async function criarApp({
     if (Date.now() - fechadasConferidasEm > 10 * 60_000) {
       fechadasConferidasEm = Date.now();
       const desde = diaEmAlagoas(new Date(Date.now() - 7 * 86_400_000));
+      // E com "não entregue" do painel: a entrega confirmada sem sinal chega
+      // depois da baixa (o celular sincroniza à noite) e tem de entrar.
       const fechadas = (await repo.rotasDesde(desde)).filter(
-        (r) => r.status === 'concluida' && [...r.paradas, ...(r.excecoes ?? [])].some((p) => p.status === 'em_rota'),
+        (r) =>
+          r.status === 'concluida' &&
+          [...r.paradas, ...(r.excecoes ?? [])].some((p) => p.status === 'em_rota' || naoEntreguePeloPainel(p)),
       );
+      fechadasConferidas = new Set(fechadas.map((r) => r.id));
       conferir = [...abertas, ...fechadas];
     }
     // Confirmação do app recusada em bloco (ver rotas/reconciliar.ts). A
@@ -597,8 +606,12 @@ export async function criarApp({
       }
       if (aplicou) abertas = await repo.rotasAbertas();
     }
-    // Só as rotas abertas: a lista não cresce com o histórico.
-    for (const id of conferidaSemFalta.keys()) if (!abertas.some((r) => r.id === id)) conferidaSemFalta.delete(id);
+    // Só as abertas e as fechadas da semana: a lista não cresce com o
+    // histórico. Podar a fechada fazia a reconciliação dela (que relê todas
+    // as entregas da rota) se repetir a cada 10 min, sem nada a aplicar.
+    for (const id of conferidaSemFalta.keys()) {
+      if (!abertas.some((r) => r.id === id) && !fechadasConferidas.has(id)) conferidaSemFalta.delete(id);
+    }
     const emExecucao = abertas.filter((r) => r.status === 'em_execucao').map((r) => r.id);
     return {
       rotas: abertas.map((r) => ({
