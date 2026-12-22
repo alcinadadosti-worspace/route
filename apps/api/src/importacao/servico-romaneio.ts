@@ -38,6 +38,8 @@ import type { Repositorio } from '../db/repositorio.js';
 export async function importarRomaneios(
   arquivos: Array<{ nome: string; conteudo: Uint8Array }>,
   repo: Repositorio,
+  /** O CD que o operador escolheu para as folhas SEM motorista desta remessa. */
+  opcoes: { cdSemMotorista?: string } = {},
 ): Promise<RelatorioImportacao> {
   const relatorio = relatorioVazio();
   const lidos: Array<{ romaneio: Romaneio; codCd: string }> = [];
@@ -48,21 +50,65 @@ export async function importarRomaneios(
       relatorio.rejeitados.push({ arquivo: arquivo.nome, motivo: leitura.motivo });
       continue;
     }
-    const codCd = codCdDoMotorista(leitura.romaneio.motorista);
-    if (!codCd) {
+    const cd = cdDoRomaneio(leitura.romaneio.motorista, opcoes.cdSemMotorista);
+    if (!cd.ok) {
       relatorio.total += 1;
-      relatorio.rejeitados.push({
-        arquivo: arquivo.nome,
-        motivo:
-          `motorista "${leitura.romaneio.motorista || '(em branco)'}" sem CD definido — ` +
-          `o CD sai do motorista (${MOTORISTAS_CONHECIDOS}). Nada deste romaneio foi importado.`,
-      });
+      relatorio.rejeitados.push({ arquivo: arquivo.nome, motivo: cd.motivo });
+      if (cd.semMotorista) {
+        relatorio.romaneiosSemMotorista = [
+          ...(relatorio.romaneiosSemMotorista ?? []),
+          { arquivo: arquivo.nome, rota: leitura.romaneio.rota, pacotes: leitura.romaneio.quantidade },
+        ];
+      }
       continue;
     }
-    lidos.push({ romaneio: leitura.romaneio, codCd });
+    lidos.push({ romaneio: leitura.romaneio, codCd: cd.codCd });
   }
   if (lidos.length > 0) await importarRomaneiosLidos(lidos, repo, relatorio);
   return relatorio;
+}
+
+/**
+ * De qual CD sai a folha. O motorista impresso manda (regra do usuário, 26/10).
+ * Em BRANCO — a plataforma imprime antes de atribuir o motorista — vale o CD
+ * que o OPERADOR escolheu no painel; sem escolha, a folha volta marcada para o
+ * painel perguntar. Nunca palpite pela cidade: mercadoria de Palmeira montada
+ * a partir de Penedo é caminhão no lugar errado. Nome PREENCHIDO e
+ * desconhecido continua recusado mesmo com CD escolhido: é motorista novo (a
+ * tabela precisa dele) ou leitura errada da folha — não um campo vazio.
+ */
+export function cdDoRomaneio(
+  motorista: string,
+  cdSemMotorista: string | undefined,
+): { ok: true; codCd: string } | { ok: false; motivo: string; semMotorista: boolean } {
+  if (motorista.trim() !== '') {
+    const codCd = codCdDoMotorista(motorista);
+    if (codCd) return { ok: true, codCd };
+    return {
+      ok: false,
+      semMotorista: false,
+      motivo:
+        `motorista "${motorista}" sem CD definido — o CD sai do motorista (${MOTORISTAS_CONHECIDOS}). ` +
+        'Nada deste romaneio foi importado.',
+    };
+  }
+  if (cdSemMotorista !== undefined) {
+    const codCd = codCdDoCd(cdSemMotorista);
+    if (codCd) return { ok: true, codCd };
+    return {
+      ok: false,
+      semMotorista: false,
+      motivo: `romaneio sem motorista e CD escolhido '${cdSemMotorista}' não cadastrado. Nada deste romaneio foi importado.`,
+    };
+  }
+  return {
+    ok: false,
+    semMotorista: true,
+    motivo:
+      'romaneio sem motorista ("Motorista:" em branco na folha) — o CD sai do motorista. ' +
+      'Escolha no painel de qual CD sai a carga, ou imprima a folha de novo com o motorista. ' +
+      'Nada deste romaneio foi importado.',
+  };
 }
 
 export type ResultadoDigitado =

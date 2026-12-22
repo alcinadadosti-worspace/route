@@ -661,3 +661,28 @@ test('economia: importar romaneio NÃO lê a coleção inteira de pedidos nem a 
   assert.equal(cancelado.importados, 0);
   assert.equal(await repo.obterPedido('530000002'), null);
 });
+
+test('CD da folha: motorista manda; em branco, só o CD que o operador escolheu — nunca palpite', async () => {
+  const { cdDoRomaneio } = await import('./servico-romaneio.js');
+  // Motorista impresso: a tabela decide, e a escolha do operador não muda nada.
+  assert.deepEqual(cdDoRomaneio('Caique Santos', undefined), { ok: true, codCd: '684' });
+  assert.deepEqual(cdDoRomaneio('Caique Santos', 'penedo'), { ok: true, codCd: '684' });
+  // Em branco (romaneio real de 21/12/2026, rota 1816442): volta MARCADO para
+  // o painel perguntar — não é recusa definitiva.
+  const semEscolha = cdDoRomaneio('', undefined);
+  assert.equal(semEscolha.ok, false);
+  assert.equal(!semEscolha.ok && semEscolha.semMotorista, true);
+  assert.equal(cdDoRomaneio('   ', undefined).ok, false);
+  // Com a escolha do operador, entra pelo CD dele.
+  assert.deepEqual(cdDoRomaneio('', 'penedo'), { ok: true, codCd: '542' });
+  assert.deepEqual(cdDoRomaneio('', 'palmeira'), { ok: true, codCd: '684' });
+  // CD que não existe: recusa, e não pergunta de novo em laço.
+  const cdErrado = cdDoRomaneio('', 'maceio');
+  assert.equal(cdErrado.ok, false);
+  assert.equal(!cdErrado.ok && cdErrado.semMotorista, false);
+  // Nome preenchido e desconhecido: motorista novo ou folha mal lida — a
+  // escolha de CD não o encobre.
+  const desconhecido = cdDoRomaneio('Fulano de Tal', 'penedo');
+  assert.equal(desconhecido.ok, false);
+  assert.equal(!desconhecido.ok && desconhecido.semMotorista, false);
+});

@@ -95,6 +95,31 @@ export function somarEnvios(envios: Envio[]): RelatorioImportacao | null {
   return soma;
 }
 
+export type SemMotorista = NonNullable<RelatorioImportacao['romaneiosSemMotorista']>[number];
+
+/**
+ * Tira do relatório as folhas impressas SEM motorista: não são recusa, são uma
+ * pergunta (de qual CD sai a carga) que a tela faz à parte. A API as põe também
+ * em `rejeitados` — é o que o painel antigo mostrava —, e deixadas ali ficavam
+ * em vermelho no lote mesmo depois de importadas pelo CD escolhido.
+ *
+ * `vazio`: o envio era SÓ dessas folhas, e não entra na lista do lote — uma
+ * linha "0 lidos" ao lado da pergunta parecia importação que falhou.
+ */
+export function separarSemMotorista(r: RelatorioImportacao): {
+  relatorio: RelatorioImportacao;
+  semMotorista: SemMotorista[];
+  vazio: boolean;
+} {
+  const semMotorista = r.romaneiosSemMotorista ?? [];
+  if (semMotorista.length === 0) return { relatorio: r, semMotorista, vazio: r.total === 0 };
+  const arquivos = new Set(semMotorista.map((s) => s.arquivo));
+  const rejeitados = r.rejeitados.filter((x) => !arquivos.has(x.arquivo));
+  const total = Math.max(0, r.total - (r.rejeitados.length - rejeitados.length));
+  const { romaneiosSemMotorista: _, ...resto } = r;
+  return { relatorio: { ...resto, rejeitados, total }, semMotorista, vazio: total === 0 };
+}
+
 /**
  * Dos clientes que o lote pede para completar, os que já foram resolvidos FORA
  * desta tela (aba Clientes, outro computador): o servidor diz quem ainda

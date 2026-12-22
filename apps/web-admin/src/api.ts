@@ -67,12 +67,14 @@ async function lerResposta<T>(resposta: Response): Promise<T> {
   throw new Error(erro ?? erroHttp(resposta.status));
 }
 
-export async function importarArquivos(arquivos: File[]): Promise<RelatorioImportacao> {
+/** `cdSemMotorista`: o CD que o operador escolheu para romaneio impresso sem motorista. */
+export async function importarArquivos(arquivos: File[], cdSemMotorista?: string): Promise<RelatorioImportacao> {
   const form = new FormData();
   for (const arquivo of arquivos) form.append('arquivos', arquivo, arquivo.name);
+  const consulta = cdSemMotorista ? `?cdSemMotorista=${encodeURIComponent(cdSemMotorista)}` : '';
   let resposta: Response;
   try {
-    resposta = await apiFetch(`${BASE}/api/importacoes`, { method: 'POST', body: form });
+    resposta = await apiFetch(`${BASE}/api/importacoes${consulta}`, { method: 'POST', body: form });
   } catch (e) {
     // O servidor pode ter gravado tudo antes de a conexão cair: dizer que
     // reenviar é seguro (o repetido é ignorado) evita o operador achar que

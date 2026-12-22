@@ -770,6 +770,15 @@ export interface RelatorioImportacao {
    */
   folhas?: Array<{ rota: string; motorista: string; pacotes: number }>;
   /**
+   * Romaneios que vieram com "Motorista:" EM BRANCO (a plataforma imprime a
+   * folha antes de alguém atribuir o motorista — aconteceu em 21/12/2026) e
+   * por isso NÃO foram importados: o CD sai do motorista, e sem ele não há de
+   * onde tirar. O painel pergunta o CD ao operador e reenvia só esses arquivos
+   * com `?cdSemMotorista=`. Cada um também está em `rejeitados` (painel antigo
+   * mostra a recusa como antes); o painel novo tira de lá ao perguntar.
+   */
+  romaneiosSemMotorista?: Array<{ arquivo: string; rota: string; pacotes: number | null }>;
+  /**
    * Linhas de romaneio cuja destinatária NÃO foi achada no cadastro (pedido
    * do site, revendedora nova, nome repetido na cidade): entram com um cliente
    * novo, sem telefone. Contadas à parte porque esse cliente não herda o ponto

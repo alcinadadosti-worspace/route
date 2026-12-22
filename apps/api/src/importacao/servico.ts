@@ -994,6 +994,9 @@ export function mesclarRelatorios(
     if (origem[campo] !== undefined) destino[campo] = (destino[campo] ?? 0) + origem[campo];
   }
   if (origem.folhas) destino.folhas = [...(destino.folhas ?? []), ...origem.folhas];
+  if (origem.romaneiosSemMotorista) {
+    destino.romaneiosSemMotorista = [...(destino.romaneiosSemMotorista ?? []), ...origem.romaneiosSemMotorista];
+  }
   if (origem.clientesACompletar) {
     destino.clientesACompletar = [...(destino.clientesACompletar ?? []), ...origem.clientesACompletar];
   }

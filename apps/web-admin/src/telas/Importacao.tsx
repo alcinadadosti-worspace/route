@@ -25,8 +25,10 @@ import {
   conferirAindaACompletar,
   descricaoDoEnvio,
   resolvidosFora,
+  separarSemMotorista,
   somarEnvios,
   type Envio,
+  type SemMotorista,
 } from '../loteDeImportacao';
 
 /**
@@ -49,6 +51,10 @@ interface EstadoDoLote {
   /** Arquivos sendo processados agora, e desde quando (null = nenhum envio em curso). */
   enviando: { arquivos: string[]; desde: number } | null;
   erroDoEnvio: string | null;
+  /** Romaneios impressos SEM motorista, esperando o operador dizer de qual CD
+   * sai a carga — com o arquivo, para reenviar só ele. Só na memória: `File`
+   * não cabe na sessionStorage; recarregada a página, solta-se o PDF de novo. */
+  aguardandoCd: Array<SemMotorista & { file: File }>;
 }
 const CHAVE_DA_SESSAO = 'rota.importacao.lote';
 const lote: EstadoDoLote = {
@@ -63,6 +69,7 @@ const lote: EstadoDoLote = {
   })(),
   enviando: null,
   erroDoEnvio: null,
+  aguardandoCd: [],
 };
 const ouvintes = new Set<() => void>();
 function mudarLote(mudanca: Partial<EstadoDoLote>) {
@@ -92,12 +99,12 @@ function useLote(): EstadoDoLote {
  * Recarregar a página com a mesma conta mantém o lote. */
 export function trocarDonoDoLote(uid: string | null): void {
   if (lote.dono === uid) return;
-  mudarLote({ dono: uid, envios: [], completados: {}, enviando: null, erroDoEnvio: null });
+  mudarLote({ dono: uid, envios: [], completados: {}, enviando: null, erroDoEnvio: null, aguardandoCd: [] });
 }
 
 /** Manda os arquivos e põe o resultado no lote — fora do componente, para não
  * se perder se a tela for desmontada no meio. */
-async function enviarAoLote(aceitos: File[]): Promise<void> {
+async function enviarAoLote(aceitos: File[], cdSemMotorista?: string): Promise<boolean> {
   const arquivos = aceitos.map((f) => f.name);
   const marca = { arquivos, desde: Date.now() };
   const dono = lote.dono;
@@ -105,15 +112,45 @@ async function enviarAoLote(aceitos: File[]): Promise<void> {
   // Saiu da conta no meio do envio: o resultado não cai no lote de quem entrou.
   const aindaDoMesmo = () => lote.dono === dono && lote.enviando === marca;
   try {
-    const novo = await importarArquivos(aceitos);
+    const novo = await importarArquivos(aceitos, cdSemMotorista);
     if (aindaDoMesmo()) {
-      mudarLote({ envios: [...lote.envios, { quando: new Date().toISOString(), arquivos, relatorio: novo }] });
+      // A folha sem motorista não entrou: vira a pergunta do CD, com o arquivo
+      // à mão para reenviar. O resto do envio entra no lote como sempre.
+      const { relatorio, semMotorista, vazio } = separarSemMotorista(novo);
+      const porNome = new Map(aceitos.map((f) => [f.name, f]));
+      const perguntas = semMotorista.flatMap((s) => {
+        const file = porNome.get(s.arquivo);
+        return file ? [{ ...s, file }] : [];
+      });
+      mudarLote({
+        envios: vazio
+          ? lote.envios
+          : [...lote.envios, { quando: new Date().toISOString(), arquivos, relatorio }],
+        // A mesma folha mandada de novo não pergunta duas vezes. Pela ROTA e
+        // pelo nome: todo PDF da plataforma baixa com o mesmo nome, e só o
+        // nome trocaria a pergunta de uma rota pela de outra.
+        aguardandoCd: [
+          ...lote.aguardandoCd.filter((a) => !perguntas.some((p) => p.arquivo === a.arquivo && p.rota === a.rota)),
+          ...perguntas,
+        ],
+      });
     }
+    return true;
   } catch (e) {
     if (aindaDoMesmo()) mudarLote({ erroDoEnvio: e instanceof Error ? e.message : 'Falha na importação' });
+    return false;
   } finally {
     if (lote.enviando === marca) mudarLote({ enviando: null });
   }
+}
+
+/** O operador disse de qual CD sai a folha sem motorista: reenvia SÓ ela, com
+ * o CD. A pergunta só sai da tela se o envio chegou — sem rede, fica para
+ * tentar de novo sem caçar o PDF. */
+async function importarComCd(pergunta: EstadoDoLote['aguardandoCd'][number], cdId: string): Promise<void> {
+  if (!lote.aguardandoCd.includes(pergunta) || lote.enviando) return;
+  const foi = await enviarAoLote([pergunta.file], cdId);
+  if (foi) mudarLote({ aguardandoCd: lote.aguardandoCd.filter((a) => a !== pergunta) });
 }
 
 /** O pedido digitado à mão entra no lote como um envio — também fora do
@@ -133,7 +170,7 @@ async function digitarNoLote(campos: CamposDigitados): Promise<RelatorioImportac
 export function Importacao() {
   const inputRef = useRef<HTMLInputElement>(null);
   const [arrastando, setArrastando] = useState(false);
-  const { envios, completados, enviando, erroDoEnvio } = useLote();
+  const { envios, completados, enviando, erroDoEnvio, aguardandoCd } = useLote();
   const [segundos, setSegundos] = useState(0);
   const [erro, setErro] = useState<string | null>(null);
   /** O "＋": escolhendo o que adicionar, ou com o formulário de digitar aberto. */
@@ -285,7 +322,7 @@ export function Importacao() {
     if (!window.confirm('Limpar a lista desta tela para começar outra rota? Os pedidos já importados continuam no sistema.')) {
       return;
     }
-    mudarLote({ envios: [], completados: {}, erroDoEnvio: null });
+    mudarLote({ envios: [], completados: {}, erroDoEnvio: null, aguardandoCd: [] });
     setUltimaLocalizacao(null);
   }
 
@@ -360,7 +397,7 @@ export function Importacao() {
         <strong>＋ Adicionar</strong> — ali também dá para <strong>digitar um pedido</strong> da folha, com as mesmas
         colunas do romaneio; quando tiver mandado todos, clique em{' '}
         <strong>Localizar endereços no mapa</strong>. O CD sai do motorista da folha: Caique Santos = Palmeira dos
-        Índios, Paulo Rogério Santos = Penedo. Reenviar a mesma folha é inócuo — o pedido repetido é ignorado.
+        Índios, Paulo Rogério Santos = Penedo; folha impressa sem motorista, o painel pergunta o CD. Reenviar a mesma folha é inócuo — o pedido repetido é ignorado.
       </p>
       {/* O cadastro fica guardado no banco: pedir que ele acompanhe todo
           romaneio fazia parecer obrigatório um arquivo que se manda uma vez. */}
@@ -411,6 +448,53 @@ export function Importacao() {
       )}
 
       {(erro ?? erroDoEnvio) && <div className="erro">{erro ?? erroDoEnvio}</div>}
+
+      {/* Romaneio impresso antes de a plataforma atribuir o motorista: nada
+          dele entrou. Quem sabe de qual galpão sai a carga é o operador — o
+          app não adivinha pela cidade. */}
+      {aguardandoCd.map((a) => (
+        <div key={`${a.rota}-${a.arquivo}`} className="alerta">
+          <strong>
+            Rota {a.rota || '?'}
+            {a.pacotes !== null && ` · ${numeroPtBr(a.pacotes)} pacote(s)`}
+          </strong>{' '}
+          — a folha veio <strong>sem motorista</strong>, e é pelo motorista que o app sabe o CD. Nada dela foi
+          importado ainda. De qual CD sai esta carga?
+          <div className="lote-acoes" style={{ marginTop: 8 }}>
+            {Object.entries(cds).map(([cdId, cd]) => (
+              <button
+                key={cdId}
+                className="primaria"
+                disabled={enviando !== null || localizando !== null}
+                onClick={() => {
+                  if (!window.confirm(`Importar a rota ${a.rota || '?'} saindo do CD ${cd.nome}?`)) return;
+                  void importarComCd(a, cdId);
+                }}
+              >
+                {cd.nome}
+              </button>
+            ))}
+            {Object.keys(cds).length === 0 && (
+              <>
+                <span>{erroCds ?? 'Carregando os CDs…'}</span>
+                {erroCds && (
+                  <button className="alvo-toque" onClick={carregarCds}>
+                    Tentar de novo
+                  </button>
+                )}
+              </>
+            )}
+            <button
+              className="ligacao alvo-toque"
+              disabled={enviando !== null}
+              onClick={() => mudarLote({ aguardandoCd: lote.aguardandoCd.filter((x) => x !== a) })}
+            >
+              Não importar
+            </button>
+          </div>
+          <span className="mono" style={{ fontSize: '0.85em' }}>{a.arquivo}</span>
+        </div>
+      ))}
 
       {/* O cartão da rota: o que JÁ entrou, o "+" para o romaneio seguinte e o
           Localizar — tudo junto, na ordem em que se faz. Aceita soltar PDF

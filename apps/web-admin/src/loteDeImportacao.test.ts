@@ -7,6 +7,7 @@ import {
   descricaoDoEnvio,
   mensagemDoDigitado,
   resolvidosFora,
+  separarSemMotorista,
   somarEnvios,
   type Envio,
 } from './loteDeImportacao.js';
@@ -136,4 +137,41 @@ test('o envio digitado aparece na lista pela descrição', () => {
   assert.deepEqual(descricaoDoEnvio({ ...envio(relatorio(), []), descricao: 'Pedido 537733613 digitado · MARIA' }), [
     'Pedido 537733613 digitado · MARIA',
   ]);
+});
+
+test('folha SEM motorista vira pergunta, não recusa: sai dos rejeitados e do total', () => {
+  // Remessa com uma folha boa e a de 21/12/2026 (rota 1816442, "Motorista:" em branco).
+  const motivo = 'romaneio sem motorista';
+  const r = relatorio({
+    total: 12,
+    rejeitados: [
+      { arquivo: 'sem.pdf', motivo },
+      { arquivo: 'ilegivel.pdf', motivo: 'PDF sem a tabela' },
+    ],
+    romaneiosSemMotorista: [{ arquivo: 'sem.pdf', rota: '1816442', pacotes: 77 }],
+  });
+  const s = separarSemMotorista(r);
+  assert.deepEqual(s.semMotorista, [{ arquivo: 'sem.pdf', rota: '1816442', pacotes: 77 }]);
+  // A recusa de verdade fica; a pergunta sai.
+  assert.deepEqual(s.relatorio.rejeitados, [{ arquivo: 'ilegivel.pdf', motivo: 'PDF sem a tabela' }]);
+  assert.equal(s.relatorio.total, 11);
+  assert.equal(s.relatorio.romaneiosSemMotorista, undefined);
+  assert.equal(s.vazio, false);
+
+  // Só a folha sem motorista: o envio não entra no lote (seria "0 lidos").
+  const so = separarSemMotorista(
+    relatorio({
+      total: 1,
+      importados: 0,
+      rejeitados: [{ arquivo: 'sem.pdf', motivo }],
+      romaneiosSemMotorista: [{ arquivo: 'sem.pdf', rota: '1816442', pacotes: 77 }],
+    }),
+  );
+  assert.equal(so.vazio, true);
+  assert.equal(so.relatorio.rejeitados.length, 0);
+
+  // Sem folha sem motorista, nada muda.
+  const normal = relatorio();
+  assert.equal(separarSemMotorista(normal).relatorio, normal);
+  assert.equal(separarSemMotorista(normal).vazio, false);
 });

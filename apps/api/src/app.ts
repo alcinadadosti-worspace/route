@@ -228,7 +228,18 @@ export async function criarApp({
       if (doCadastro) mesclarRelatorios(relatorio, doCadastro);
       else planilhasDePedidos.push(planilha);
     }
-    if (romaneios.length > 0) mesclarRelatorios(relatorio, await importarRomaneios(romaneios, repo));
+    if (romaneios.length > 0) {
+      // O CD que o operador escolheu para a folha impressa SEM motorista (o
+      // painel pergunta e reenvia só ela). Só vale para "Motorista:" em
+      // branco — `cdDoRomaneio` ignora para folha com motorista.
+      const { cdSemMotorista } = (req.query ?? {}) as { cdSemMotorista?: unknown };
+      mesclarRelatorios(
+        relatorio,
+        await importarRomaneios(romaneios, repo, {
+          cdSemMotorista: typeof cdSemMotorista === 'string' && cdSemMotorista !== '' ? cdSemMotorista : undefined,
+        }),
+      );
+    }
     for (const planilha of planilhasDePedidos) {
       mesclarRelatorios(
         relatorio,
