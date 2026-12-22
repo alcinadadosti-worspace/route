@@ -467,7 +467,9 @@ export function Importacao() {
                 className="primaria"
                 disabled={enviando !== null || localizando !== null}
                 onClick={() => {
-                  if (!window.confirm(`Importar a rota ${a.rota || '?'} saindo do CD ${cd.nome}?`)) return;
+                  // O nome cadastrado já traz o "CD" ("CD Penedo"): "saindo do CD
+                  // ${cd.nome}" lia "saindo do CD CD Penedo".
+                  if (!window.confirm(`Importar a rota ${a.rota || '?'} com a carga saindo de: ${cd.nome}?`)) return;
                   void importarComCd(a, cdId);
                 }}
               >
