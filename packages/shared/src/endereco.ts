@@ -28,8 +28,14 @@ export function ehEnderecoRural(endereco: EnderecoFiscal): boolean {
  * para a decisão do Admin Estoque em vez de roteirizar no palpite (seção 8.4).
  */
 export function enderecosDivergem(a: EnderecoFiscal, b: EnderecoFiscal): boolean {
-  const campos = ['logradouro', 'bairro', 'uf'] as const;
-  if (campos.some((c) => normalizar(a[c] ?? '') !== normalizar(b[c] ?? ''))) return true;
+  if (normalizar(a.uf ?? '') !== normalizar(b.uf ?? '')) return true;
+  // Rua e bairro pelo TEXTO SEM PONTUAÇÃO nem espaço, como a cidade: o
+  // cadastro grava "CONJ.EXEMPLO DAS FLORES" e a Plataforma Logística imprime
+  // "CONJEXEMPLO DAS FLORES" — a mesma casa abriu revisão no romaneio de
+  // 21/12/2026, as 3 notas da cliente foram para Decisões e o pin do cadastro
+  // ficou em risco de ser descartado por um ponto.
+  if (chaveDeMunicipio(a.logradouro ?? '') !== chaveDeMunicipio(b.logradouro ?? '')) return true;
+  if (chaveDeMunicipio(a.bairro ?? '') !== chaveDeMunicipio(b.bairro ?? '')) return true;
   // A cidade pela chave de cidade: o próprio ERP grava "OLHO D'ÁGUA GRANDE"
   // (312 pedidos de 2026) e "OLHO DÁGUA GRANDE" (55, CD Penedo). Com
   // `normalizar`, a mesma casa na outra grafia abria revisão de endereço,

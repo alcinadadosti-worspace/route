@@ -11,6 +11,7 @@ import {
 } from '../api';
 import { MapaDecisao } from '../MapaDecisao';
 import { criarOrdemDasLeituras } from '../ordemDasLeituras';
+import { cartoesDeEndereco } from '../decisoesPorCliente';
 import { LimiteDeErro } from '../LimiteDeErro';
 
 /**
@@ -35,6 +36,9 @@ export function Decisoes() {
   // carregamento, e quem abria a aba com a API acordando ia embora achando
   // que não havia nada.
   const [carregando, setCarregando] = useState(true);
+  /** O que a última decisão resolveu. Sem isto, responder um cartão que
+   * liberava várias notas fazia a tela esvaziar sem dizer nada. */
+  const [resolvidoAgora, setResolvidoAgora] = useState<string | null>(null);
   /** Qual leitura entra na tela: decidindo nota a nota, cada decisão relê
    * tudo, e a leitura da anterior chegando por último punha de volta o cartão
    * que acabara de ser respondido — responder de novo dava 409. Vale a mais
@@ -82,7 +86,8 @@ export function Decisoes() {
    * lista e responder qualquer uma delas devolveria 409), e responder a
    * pergunta da entrega pode deixar a do cadastro em aberto no mesmo pedido.
    */
-  function resolvido() {
+  function resolvido(mensagem?: string) {
+    setResolvidoAgora(mensagem ?? null);
     carregar();
   }
 
@@ -90,7 +95,14 @@ export function Decisoes() {
     <section className="cartao">
       <div className="cabecalho-secao">
         <h2>Decisões</h2>
-        <button onClick={carregar}>Atualizar</button>
+        <button
+          onClick={() => {
+            setResolvidoAgora(null);
+            carregar();
+          }}
+        >
+          Atualizar
+        </button>
       </div>
       <p style={{ color: 'var(--texto-2)' }}>
         O que a importação não resolve sozinha: nota com cara de{' '}
@@ -98,6 +110,7 @@ export function Decisoes() {
         fiscal, ou endereço do <strong>cadastro que mudou</strong> com ponto já estabelecido.
       </p>
 
+      {resolvidoAgora && <div className="sucesso">✔ {resolvidoAgora}</div>}
       {erro && <div className="erro">{erro} — a API está no ar?</div>}
       {carregando && <div className="vazio">Carregando…</div>}
       {!carregando && !erro && aguardando.length === 0 && (
@@ -112,24 +125,23 @@ export function Decisoes() {
         />
       )}
 
-      {decisoesDeEndereco.map((pedido) =>
-        // A pergunta da entrega vem primeiro; `usarEnderecoEntrega` definido
-        // significa que ela já foi respondida e sobrou a do cadastro.
-        pedido.enderecoEntrega && pedido.usarEnderecoEntrega === undefined ? (
+      {cartoesDeEndereco(decisoesDeEndereco).map((cartao) =>
+        cartao.tipo === 'entrega' ? (
           <CartaoDecisao
-            key={pedido.id}
-            pedido={pedido}
-            cliente={clientes[pedido.clienteId] ?? null}
+            key={cartao.pedido.id}
+            pedido={cartao.pedido}
+            cliente={clientes[cartao.pedido.clienteId] ?? null}
             aoResolver={resolvido}
           />
-        ) : pedido.enderecoAnterior ? (
+        ) : (
           <CartaoMudancaEndereco
-            key={pedido.id}
-            pedido={pedido}
-            cliente={clientes[pedido.clienteId] ?? null}
+            key={cartao.pedido.id}
+            pedido={cartao.pedido}
+            notas={cartao.notas}
+            cliente={clientes[cartao.pedido.clienteId] ?? null}
             aoResolver={resolvido}
           />
-        ) : null,
+        ),
       )}
     </section>
   );
@@ -303,12 +315,15 @@ function formatarValor(valor: number): string {
  */
 function CartaoMudancaEndereco({
   pedido,
+  notas,
   cliente,
   aoResolver,
 }: {
   pedido: { id: string } & Pedido;
+  /** Todas as notas da cliente presas por esta pergunta (inclui `pedido`). */
+  notas: Array<{ id: string } & Pedido>;
   cliente: Cliente | null;
-  aoResolver: () => void;
+  aoResolver: (mensagem?: string) => void;
 }) {
   const [escolha, setEscolha] = useState<'manter' | 'remapear' | null>(null);
   const [salvando, setSalvando] = useState(false);
@@ -321,7 +336,10 @@ function CartaoMudancaEndereco({
     setErro(null);
     try {
       await decidirMudancaEndereco(pedido.id, escolha);
-      aoResolver();
+      aoResolver(
+        `${cliente?.nome ?? 'Cliente'}: ${notas.length === 1 ? 'nota liberada' : `${notas.length} notas liberadas`} — ` +
+          (escolha === 'manter' ? 'o ponto atual continua valendo.' : 'o ponto vai ser refeito pelo endereço novo.'),
+      );
     } catch (e) {
       setErro(e instanceof Error ? e.message : 'Falha ao salvar');
       setSalvando(false);
@@ -332,10 +350,17 @@ function CartaoMudancaEndereco({
     <div className="decisao">
       <div className="decisao-cabecalho">
         <strong className="mono">
-          Nota {pedido.numeroNota}/{pedido.serie}
+          {notas.length === 1 ? `Nota ${pedido.numeroNota}/${pedido.serie}` : `${notas.length} notas`}
         </strong>
+        {cliente && <strong>{cliente.nome}</strong>}
         <span className="chip pendente">Endereço do cadastro mudou</span>
       </div>
+      {notas.length > 1 && (
+        <div className="decisao-aviso">
+          Notas {notas.map((n) => `${n.numeroNota}/${n.serie}`).join(', ')} — a pergunta é da cliente, e a resposta
+          vale para todas.
+        </div>
+      )}
 
       <div className="decisao-opcoes">
         <div className="decisao-opcao">

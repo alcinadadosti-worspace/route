@@ -619,3 +619,16 @@ test('sem precisão conhecida, cai no piso — não trava a navegação', () => 
   assert.equal(deslocamentoDizDirecao(2, NaN), false);
   assert.equal(deslocamentoDizDirecao(NaN, 10), false);
 });
+
+test('enderecosDivergem: rua e bairro sem pontuação são o mesmo lugar (romaneio de 21/12/2026)', () => {
+  // O cadastro tem o ponto; a Plataforma Logística engole o ponto da abreviação.
+  const cadastro = endereco({ logradouro: 'CONJ.EXEMPLO DAS FLORES', numero: '33 CASA', bairro: 'ZONA URBANA' });
+  const romaneio = endereco({ logradouro: 'CONJEXEMPLO DAS FLORES', numero: '33 CASA', bairro: 'ZONA URBANA' });
+  assert.equal(enderecosDivergem(cadastro, romaneio), false);
+  assert.equal(enderecosDivergem(cadastro, endereco({ ...cadastro, logradouro: 'CONJ. EXEMPLO DAS FLORES' })), false);
+  assert.equal(enderecosDivergem(cadastro, endereco({ ...cadastro, bairro: 'ZONA-URBANA' })), false);
+  // Rua de verdade diferente continua divergindo — e a casa também.
+  assert.equal(enderecosDivergem(cadastro, endereco({ ...cadastro, logradouro: 'CONJ.OUTRO NOME' })), true);
+  assert.equal(enderecosDivergem(cadastro, endereco({ ...cadastro, numero: '34 CASA' })), true);
+  assert.equal(enderecosDivergem(cadastro, endereco({ ...cadastro, bairro: 'CENTRO' })), true);
+});
