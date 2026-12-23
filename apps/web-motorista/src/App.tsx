@@ -722,6 +722,7 @@ export function App() {
         }
       }
       if (fotoGuardada) void processarFilaComprovantes();
+      else if (comprovante.foto) setFotoNaoGuardada(true);
       // Disse "Sim, estou na porta": a foto da fachada é pedida JÁ, com ele
       // ainda de frente para a casa. Esperar a decisão do local (GPS, até 8 s
       // mais) fazia o pedido aparecer depois, no alto da lista, quando ele já
@@ -736,7 +737,6 @@ export function App() {
       ) {
         setFachada({ clienteId: parada.clienteId, nome: tela?.cliente ?? parada.nome, estado: 'pedir' });
       }
-      else if (comprovante.foto) setFotoNaoGuardada(true);
       // DEPOIS do registro, nunca antes: a entrega não espera nem depende do
       // local. Sem leitura feita para a guarda, o GPS é lido agora — já com a
       // entrega gravada na fila.
@@ -821,6 +821,10 @@ export function App() {
             'Cancelar — não: deixei com outra pessoa, ou longe da casa dela',
         )
       ) {
+        // A foto da fachada, pedida no "Sim", seria da casa errada.
+        setFachada((atual) =>
+          atual?.clienteId === e.clienteId && atual.estado === 'pedir' ? null : atual,
+        );
         return;
       }
       confirmarPin(e.clienteId, decisao.ponto, uid, decisao.pontoDoEndereco);

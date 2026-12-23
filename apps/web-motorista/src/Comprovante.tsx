@@ -11,11 +11,11 @@ import { OPCOES_QUEM, ROTULO_QUEM, textoDeQuemRecebeu, type QuemRecebeu } from '
  * é o que transforma discussão em consulta: é um fato que a revendedora
  * confirma ou desmente na hora.
  *
- * A FOTO é opcional na entrega e destacada no insucesso, e a razão é contra a
- * intuição: entrega feita quase nunca é contestada; o que gera briga é o
- * "cliente ausente" contra o "eu estava em casa". Uma foto do portão fechado,
- * com hora e posição, encerra essa conversa — e é também onde o custo de
- * armazenamento se justifica.
+ * A FOTO do comprovante é só do insucesso, e a razão é contra a intuição:
+ * entrega feita quase nunca é contestada; o que gera briga é o "cliente
+ * ausente" contra o "eu estava em casa". Uma foto do portão fechado, com hora
+ * e posição, encerra essa conversa. Na entrega, a foto que vale é a da
+ * fachada, pedida depois do "Sim, estou na porta" e guardada no dossiê.
  */
 export function Comprovante({
   resultado,
