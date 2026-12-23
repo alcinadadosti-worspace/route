@@ -13,7 +13,12 @@ RUN apt-get update \
   && apt-get install -y --no-install-recommends curl ca-certificates osmium-tool \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /data
-RUN curl -fL --retry 3 -o nordeste.osm.pbf \
+# `--retry` sozinho NÃO repete falha de conexão: o build de 22/12/2026 caiu em
+# 4 s com "Failed to connect to download.geofabrik.de" sem tentar de novo.
+# `--retry-all-errors` repete qualquer falha, com espera entre as tentativas
+# (a Geofabrik recusa conexões em rajada quando está carregada).
+RUN curl -fL --retry 8 --retry-all-errors --retry-delay 20 --connect-timeout 30 \
+  -o nordeste.osm.pbf \
   https://download.geofabrik.de/south-america/brazil/nordeste-latest.osm.pbf
 # Bounding box de Alagoas com folga (minlng,minlat,maxlng,maxlat)
 RUN osmium extract -b -38.45,-10.75,-35.05,-8.60 nordeste.osm.pbf -o alagoas.osm.pbf \

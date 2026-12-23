@@ -368,7 +368,7 @@ Redação e ritmo ficam em `config/geral.aviso`, ajustáveis sem deploy. Config 
 O aviso fica registrado na parada (`avisadoEm`). O WhatsApp não devolve nada ao app, então esse é o único rastro — e é o que permite ao Admin Estoque, diante de um "ausente", saber se o cliente tinha sido avisado. Como não muda o status da rota, a regra do Firestore precisou permitir escrita em `paradas` com status inalterado.
 
 ### 11.7 Desvio do traçado e recálculo (online)
-A polyline desenhada é calculada na publicação, saindo do CD. Quando o motorista sai dela — atalho que ele conhece, estrada interditada, ou simplesmente se perdeu — o app **detecta sozinho e sem rede**: distância do veículo até a polilinha (geometria pura, `distanciaAoTracadoEmMetros`), acima de `desvioMinimoM` (padrão 150 m, ajustável em `config/geral.trilha`).
+A polyline desenhada é calculada na publicação, saindo do CD. Quando o motorista sai dela — atalho que ele conhece, estrada interditada, ou simplesmente se perdeu — o app **detecta sozinho e sem rede**: distância do veículo até a polilinha (geometria pura, `distanciaAoTracadoEmMetros`), acima de `desvioMinimoM` (padrão 50 m, ajustável em `config/geral.trilha`) e acima da imprecisão da própria leitura — 150 m, o padrão até 23/12/2026, não via a rua paralela de uma cidade.
 
 Detectado o desvio, o app pede um traçado novo da posição atual até o destino: `POST /api/rotas/:rotaId/rerota` → `/route` do OSRM. A polyline devolvida substitui a planejada **no desenho daquela navegação** e passa a ser a referência do próximo cálculo de desvio. Como a ordem sugerida, **não grava nada** — a rota publicada continua intacta.
 

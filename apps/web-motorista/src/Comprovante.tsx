@@ -28,10 +28,10 @@ export function Comprovante({
   resultado: ResultadoEntrega;
   nomeCliente: string;
   /**
-   * O local desta cliente ainda não foi confirmado em campo: a entrega vai
-   * marcá-lo com o GPS de agora. A caixa vem MARCADA — o normal é estar na
-   * porta —, e desmarcar é o caminho de quem confirma de longe (do caminhão,
-   * no fim do dia): pin errado fica gravado para sempre.
+   * O local desta cliente ainda não foi confirmado em campo: a confirmação
+   * pergunta "está na porta dela?" — "Sim" marca o local com o GPS de agora,
+   * "Não" é o caminho de quem deixou com outra pessoa ou confirma de longe
+   * (pin errado fica gravado para sempre).
    */
   localAConfirmar?: boolean;
   /** Números das OUTRAS notas da mesma cliente nesta rota que ainda esperam
@@ -64,13 +64,32 @@ export function Comprovante({
   const [quem, setQuem] = useState<QuemRecebeu | null>(null);
   const [outraPessoa, setOutraPessoa] = useState('');
   const recebidoPor = textoDeQuemRecebeu(quem, nomeCliente, outraPessoa);
-  const [marcarLocal, setMarcarLocal] = useState(true);
   const [juntas, setJuntas] = useState(true);
   const vaoJuntas = juntas && outrasNotas.length > 0;
   const [foto, setFoto] = useState<Blob | null>(null);
   const [preparandoFoto, setPreparandoFoto] = useState(false);
   const [erroFoto, setErroFoto] = useState(false);
   const entregue = resultado === 'entregue';
+  const perguntarPorta = entregue && localAConfirmar;
+  const rotuloConfirmar = vaoJuntas
+    ? `${entregue ? 'confirmar as' : 'registrar nas'} ${outrasNotas.length + 1} notas`
+    : entregue
+      ? 'confirmar entrega'
+      : 'registrar insucesso';
+
+  function confirmar(naPorta: boolean) {
+    const emCurso = aoConfirmar({
+      recebidoPor,
+      foto: entregue ? null : foto,
+      marcarLocal: perguntarPorta && naPorta,
+      juntas: vaoJuntas,
+    });
+    if (emCurso instanceof Promise) {
+      setRegistrando(true);
+      const terminou = () => setRegistrando(false);
+      emCurso.then(terminou, terminou);
+    }
+  }
 
   async function aoEscolherFoto(evento: React.ChangeEvent<HTMLInputElement>) {
     const arquivo = evento.target.files?.[0];
@@ -103,15 +122,7 @@ export function Comprovante({
                   role="radio"
                   aria-checked={quem === opcao}
                   className={`quem-opcao${quem === opcao ? ' ativa' : ''}`}
-                  onClick={() => {
-                    setQuem(opcao);
-                    // Vizinha recebe na casa DELA: a porta não é a da cliente
-                    // (22/12: clientes deixadas com outra pessoa ficaram com o
-                    // local marcado lá). Desmarca à vista — ele pode marcar de
-                    // novo. "Outra pessoa" não mexe: pode ser em qualquer lugar.
-                    if (opcao === 'vizinho') setMarcarLocal(false);
-                    else if (opcao !== 'outro') setMarcarLocal(true);
-                  }}
+                  onClick={() => setQuem(opcao)}
                 >
                   {opcao === 'cliente' ? primeiroNome(nomeCliente) : ROTULO_QUEM[opcao]}
                 </button>
@@ -142,34 +153,22 @@ export function Comprovante({
         </div>
       )}
 
-      <label className="foto-botao">
-        📷 {foto ? 'Trocar foto' : entregue ? 'Foto (opcional)' : 'Fotografar a situação'}
-        <input type="file" accept="image/*" capture="environment" hidden onChange={aoEscolherFoto} />
-      </label>
-      {preparandoFoto && <div className="comprovante-dica">preparando a foto…</div>}
-      {foto && !preparandoFoto && <div className="comprovante-dica">✔ Foto anexada</div>}
-      {erroFoto && (
-        <div className="comprovante-dica">⚠ Não deu para preparar a foto — tente de novo</div>
-      )}
-
-      {entregue && localAConfirmar && (
-        <label className="comprovante-local">
-          <input
-            type="checkbox"
-            checked={marcarLocal}
-            onChange={(e) => setMarcarLocal(e.target.checked)}
-          />
-          <span>
-            📍 Estou na porta de {primeiroNome(nomeCliente)} — marcar este local no mapa
-            <small>
-              {marcarLocal
-                ? // 22/12/2026: quatro clientes deixadas com uma amiga, noutra casa,
-                  // ficaram com o local marcado ali — a caixa estava marcada.
-                  'O app aprende onde ela mora. Desmarque se ela NÃO mora aqui: deixou com outra pessoa, em outra casa, na rua.'
-                : 'Sem marcar: o local continua a confirmar na próxima entrega.'}
-            </small>
-          </span>
-        </label>
+      {/* A foto do comprovante ficou só no INSUCESSO, onde é a prova. Na
+          entrega era opcional, morria no registro e ninguém tirava (0 de 70 no
+          primeiro dia); a foto que vale ali é a da FACHADA, pedida depois de
+          confirmar, e que fica no dossiê da cliente (`pedirFotoDaFachada`). */}
+      {!entregue && (
+        <>
+          <label className="foto-botao">
+            📷 {foto ? 'Trocar foto' : 'Fotografar a situação'}
+            <input type="file" accept="image/*" capture="environment" hidden onChange={aoEscolherFoto} />
+          </label>
+          {preparandoFoto && <div className="comprovante-dica">preparando a foto…</div>}
+          {foto && !preparandoFoto && <div className="comprovante-dica">✔ Foto anexada</div>}
+          {erroFoto && (
+            <div className="comprovante-dica">⚠ Não deu para preparar a foto — tente de novo</div>
+          )}
+        </>
       )}
 
       {outrasNotas.length > 0 && (
@@ -190,30 +189,42 @@ export function Comprovante({
         </label>
       )}
 
-      <div className="comprovante-acoes">
-        <button
-          className="confirmar"
-          disabled={preparandoFoto || registrando}
-          onClick={() => {
-            const emCurso = aoConfirmar({
-              recebidoPor,
-              foto,
-              marcarLocal: entregue && localAConfirmar && marcarLocal,
-              juntas: vaoJuntas,
-            });
-            if (emCurso instanceof Promise) {
-              setRegistrando(true);
-              const terminou = () => setRegistrando(false);
-              emCurso.then(terminou, terminou);
-            }
-          }}
-        >
-          {registrando
-            ? 'Registrando… (lendo o GPS)'
-            : vaoJuntas
-              ? `✔ ${entregue ? 'Confirmar as' : 'Registrar nas'} ${outrasNotas.length + 1} notas`
-              : `✔ ${entregue ? 'Confirmar entrega' : 'Registrar insucesso'}`}
-        </button>
+      {perguntarPorta && (
+        // A pergunta É a confirmação: antes eram uma caixa "estou na porta" e
+        // um botão "Confirmar entrega" embaixo — o motorista lia a mesma coisa
+        // duas vezes e passava pela caixa sem ler (22/12/2026: quatro clientes
+        // deixadas com uma amiga ficaram com o local marcado na casa dela).
+        <div className="comprovante-dica destaque">
+          📍 <strong>Você está na porta da casa de {primeiroNome(nomeCliente)}?</strong> Se sim, o
+          app marca este lugar como o local dela, para as próximas rotas.
+        </div>
+      )}
+      <div className={`comprovante-acoes${perguntarPorta ? ' porta' : ''}`}>
+        {perguntarPorta ? (
+          <>
+            <button
+              // Vizinha recebe na casa DELA: com "Vizinho(a)" escolhido, o
+              // destaque passa para o "Não". Os dois continuam valendo.
+              className={quem === 'vizinho' ? '' : 'confirmar'}
+              disabled={registrando}
+              onClick={() => confirmar(true)}
+            >
+              {registrando ? 'Registrando… (lendo o GPS)' : `✔ Sim — ${rotuloConfirmar} e marcar aqui`}
+            </button>
+            <button
+              className={quem === 'vizinho' ? 'confirmar' : ''}
+              disabled={registrando}
+              onClick={() => confirmar(false)}
+            >
+              Não — {rotuloConfirmar} sem marcar
+              <small>deixei com outra pessoa, ou estou longe da casa</small>
+            </button>
+          </>
+        ) : (
+          <button className="confirmar" disabled={preparandoFoto || registrando} onClick={() => confirmar(false)}>
+            {registrando ? 'Registrando… (lendo o GPS)' : `✔ ${rotuloConfirmar.charAt(0).toUpperCase()}${rotuloConfirmar.slice(1)}`}
+          </button>
+        )}
         <button onClick={aoCancelar}>Voltar</button>
       </div>
       {entregue && !recebidoPor && (

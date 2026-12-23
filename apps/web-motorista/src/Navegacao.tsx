@@ -28,6 +28,7 @@ import { LimiteDeErro } from './LimiteDeErro';
 import { DossieLocal } from './DossieLocal';
 import { Comprovante } from './Comprovante';
 import { outrasNotasDaCliente } from './mesmaCliente';
+import { foraDoTracado, INTERVALO_RECALCULO_MS, LEITURAS_PARA_DESVIO } from './desvio';
 import { useWakeLock } from './useWakeLock';
 import { usePosicao, type LeituraGps } from './usePosicao';
 import { useCompartilharPosicao } from './useCompartilharPosicao';
@@ -334,11 +335,13 @@ export function Navegacao({
   // Posição de rede (±km) "fora do traçado" não é desvio: recalcular a partir
   // dela mandava o motorista por outro caminho e errava o "em uns N minutos"
   // do aviso ao cliente.
-  const leituraConfiavel = leitura != null && leitura.precisaoM <= PRECISAO_MAXIMA_CHEGADA_M;
-  const foraDoTracado =
-    leituraConfiavel &&
-    desvioM != null &&
-    desvioM > parametros.desvioMinimoM &&
+  const foraDoCaminho =
+    foraDoTracado({
+      desvioM,
+      precisaoM: leitura?.precisaoM ?? null,
+      desvioMinimoM: parametros.desvioMinimoM,
+      precisaoMaximaM: PRECISAO_MAXIMA_CHEGADA_M,
+    }) &&
     longeDoDestino &&
     !chegou &&
     !modoTrilha;
@@ -362,21 +365,21 @@ export function Navegacao({
   };
 
   // Dispara sozinho depois de LEITURAS SEGUIDAS fora do traçado — um salto de
-  // GPS não pode acordar o OSRM à toa —, uma vez por minuto no máximo, e só
+  // GPS não pode acordar o OSRM à toa —, no máximo a cada 15 s, e só
   // com rede: offline a chamada só queimaria bateria.
   const forasSeguidosRef = useRef(0);
   useEffect(() => {
-    if (!foraDoTracado) {
+    if (!foraDoCaminho) {
       forasSeguidosRef.current = 0;
       return;
     }
     forasSeguidosRef.current += 1;
-    if (forasSeguidosRef.current < 3) return;
+    if (forasSeguidosRef.current < LEITURAS_PARA_DESVIO) return;
     if (!navigator.onLine || recalculando) return;
-    if (tentativaEm && Date.now() - tentativaEm < 60_000) return;
+    if (tentativaEm && Date.now() - tentativaEm < INTERVALO_RECALCULO_MS) return;
     recalcularRef.current();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [foraDoTracado, leitura]);
+  }, [foraDoCaminho, leitura]);
 
   const [perguntaReaprendizado, setPerguntaReaprendizado] = useState(false);
   useEffect(() => {
@@ -551,7 +554,7 @@ export function Navegacao({
       <div className="nav-painel">
         {erroGps && !leitura && <div className="nav-gps-erro">⚠ {erroGps}</div>}
 
-        {foraDoTracado && (
+        {foraDoCaminho && (
           <div className="nav-desvio">
             <span>
               ⚠ Fora do traçado · {formatarDistancia(desvioM)}
@@ -566,7 +569,7 @@ export function Navegacao({
             )}
           </div>
         )}
-        {rerota && !foraDoTracado && (
+        {rerota && !foraDoCaminho && (
           <div className="nav-desvio ok">
             ✔ Traçado recalculado daqui · {rerota.distanciaKm} km até o destino
           </div>

@@ -1203,6 +1203,33 @@
   flex: 1;
 }
 
+/* Sim / Não / Voltar empilhados: cada um é uma resposta diferente, e lado a
+   lado o texto não cabia num celular de pé. */
+/* O botão principal do comprovante, onde quer que ele apareça (lista ou
+   navegação): com "Vizinho(a)", o destaque passa para o "Não". */
+.comprovante-acoes .confirmar {
+  background: var(--laranja-seg);
+  border-color: var(--laranja-seg);
+  color: #121212;
+  font-weight: 700;
+}
+
+.comprovante-acoes.porta {
+  flex-direction: column;
+}
+.comprovante-acoes.porta button {
+  min-height: 56px;
+  padding: 8px 12px;
+}
+.comprovante-acoes button small {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.8rem;
+  font-weight: 400;
+  text-transform: none;
+  opacity: 0.85;
+}
+
 /* Recibo ao cliente, irmão visual do aviso de chegada. */
 .recibo {
   display: block;

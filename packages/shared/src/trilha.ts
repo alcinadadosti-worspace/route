@@ -18,8 +18,11 @@ export interface ParametrosTrilha {
   raioChegadaM: number;
   /**
    * Distância do traçado desenhado a partir da qual o motorista é considerado
-   * fora do caminho (dispara o recálculo online, seção 11.6). Folgado de
-   * propósito: erro de GPS e via larga não podem virar desvio.
+   * fora do caminho (dispara o recálculo online, seção 11.7). Era 150 m: numa
+   * cidade a rua paralela fica a 50–100 m, e o motorista que entrou na rua do
+   * lado seguia com a linha da rua errada na tela (relato do primeiro dia de
+   * uso, 22/12/2026). O erro do GPS entra à parte, pela precisão da leitura
+   * (`foraDoTracado` no app), e não precisa mais desta folga.
    */
   desvioMinimoM: number;
 }
@@ -31,7 +34,7 @@ export const PARAMETROS_TRILHA_PADRAO: ParametrosTrilha = {
   trilhaMinimaM: 20,
   raioHandoffM: 100,
   raioChegadaM: 30,
-  desvioMinimoM: 150,
+  desvioMinimoM: 50,
 };
 
 /**

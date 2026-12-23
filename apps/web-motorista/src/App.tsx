@@ -74,11 +74,14 @@ import {
   maisRecente,
 } from './modoRota';
 import { outrasNotasDaCliente } from './mesmaCliente';
+import { pedirFotoDaFachada } from './fachada';
 import {
   descartarComprovanteGuardado,
+  enfileirarFoto,
   guardarComprovante,
   processarFilaComprovantes,
   processarFilaFotos,
+  redimensionarFoto,
 } from './servicoFotos';
 import { comPrazo, fecharSeForDaParada, posicaoParaRegistro, PRAZO_FOTO_MS } from './registroEntrega';
 import {
@@ -458,6 +461,12 @@ export function App() {
   const [busca, setBusca] = useState('');
   /** O que a última entrega ensinou ao app — o motorista dispensa. */
   const [avisoLocal, setAvisoLocal] = useState<AvisoLocal | null>(null);
+  /** Foto da fachada a pedir depois da entrega (`pedirFotoDaFachada`). */
+  const [fachada, setFachada] = useState<{
+    clienteId: string;
+    nome: string;
+    estado: 'pedir' | 'guardando' | 'guardada' | 'erro';
+  } | null>(null);
   /** A última cliente cujo local foi marcado neste aparelho (`decidirLocalDaEntrega`).
    * A memória é o reserva de quando o aparelho não guarda (ver `lerUltimaMarcacao`). */
   const ultimaMarcacaoRef = useRef<UltimaMarcacao | null>(null);
@@ -724,6 +733,7 @@ export function App() {
         entregaEmOutroLocal: tela?.entregaEmOutroLocal ?? false,
         marcarLocal: comprovante.marcarLocal === true,
         cliente,
+        jaTemFoto: Boolean(cliente?.fotoReferenciaPath),
         leituras: [...leiturasDaPorta, lida, leituraDaTela],
         lerAgora: vaiMarcar && lida === null,
       });
@@ -762,6 +772,7 @@ export function App() {
     leituras: Array<LeituraDoLocal | null | undefined>;
     /** Nenhuma leitura feita na confirmação: ler o GPS agora (até 8 s). */
     lerAgora: boolean;
+    jaTemFoto: boolean;
   }) {
     if (!usuario) return;
     const uid = usuario.uid;
@@ -807,6 +818,7 @@ export function App() {
         precisaoM: leitura?.precisaoM ?? null,
         distanciaDoEnderecoM: decisao.distanciaDoEnderecoM,
       });
+      pedirFachada(true);
       return;
     }
     if (decisao.acao === 'divergente') {
@@ -816,6 +828,46 @@ export function App() {
     // Ele quis marcar e o GPS não deixou: tem de saber que o local ficou para depois.
     if (decisao.motivo === 'sem-gps' || decisao.motivo === 'gps-impreciso') {
       setAvisoLocal({ tipo: 'sem-gps', nome: e.nome });
+      // Disse que está na porta: a fachada é a dela, mesmo sem GPS bom.
+      pedirFachada(true);
+      return;
+    }
+    // Local já confirmado: está na porta se a leitura bate com ele. Os 300 m
+    // do "divergente" são folga para não acusar mudança de casa, largos demais
+    // para dizer que a casa na frente da câmera é a dela.
+    if (decisao.motivo === 'ja-confirmado') {
+      const ponto = e.cliente?.coordenada;
+      pedirFachada(Boolean(leitura && ponto && distanciaEmMetros(leitura, ponto) <= 60));
+    }
+
+    function pedirFachada(naPortaDela: boolean) {
+      if (
+        pedirFotoDaFachada({
+          entregue: e.resultado === 'entregue',
+          naPortaDela,
+          entregaEmOutroLocal: e.entregaEmOutroLocal,
+          jaTemFoto: e.jaTemFoto,
+        })
+      ) {
+        setFachada({ clienteId: e.clienteId, nome: e.nome, estado: 'pedir' });
+      }
+    }
+  }
+
+  async function guardarFachada(evento: React.ChangeEvent<HTMLInputElement>) {
+    const arquivo = evento.target.files?.[0];
+    evento.target.value = '';
+    const alvo = fachada;
+    if (!arquivo || !alvo) return;
+    setFachada({ ...alvo, estado: 'guardando' });
+    try {
+      // A MESMA fila do dossiê (OPFS, sobe quando houver rede): a foto é a
+      // referência da cliente, não do pedido.
+      await enfileirarFoto(alvo.clienteId, await redimensionarFoto(arquivo));
+      navigator.vibrate?.(80);
+      setFachada({ ...alvo, estado: 'guardada' });
+    } catch {
+      setFachada({ ...alvo, estado: 'erro' });
     }
   }
 
@@ -1399,6 +1451,33 @@ export function App() {
                 </button>
               )}
             <button onClick={() => setAvisoLocal(null)}>OK</button>
+          </div>
+        </div>
+      )}
+
+      {fachada && (
+        <div className="aviso-local" role="status">
+          {fachada.estado === 'guardada' ? (
+            <p>
+              ✔ Foto da casa de <strong>{fachada.nome}</strong> no dossiê — sobe quando houver rede.
+            </p>
+          ) : (
+            <p>
+              📷 <strong>Foto da fachada de {fachada.nome}</strong> — fica no dossiê dela: o próximo
+              motorista reconhece a casa ao chegar.
+              {fachada.estado === 'erro' && ' ⚠ Não deu para guardar — tente de novo.'}
+            </p>
+          )}
+          <div className="aviso-local-acoes">
+            {fachada.estado !== 'guardada' && (
+              <label className="foto-botao">
+                {fachada.estado === 'guardando' ? 'guardando…' : '📷 Fotografar a fachada'}
+                <input type="file" accept="image/*" capture="environment" hidden onChange={guardarFachada} />
+              </label>
+            )}
+            <button onClick={() => setFachada(null)}>
+              {fachada.estado === 'guardada' ? 'OK' : 'Agora não'}
+            </button>
           </div>
         </div>
       )}
