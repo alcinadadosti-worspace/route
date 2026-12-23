@@ -27,6 +27,7 @@ import { MapaNavegacao, type OutraParada } from './MapaNavegacao';
 import { LimiteDeErro } from './LimiteDeErro';
 import { DossieLocal } from './DossieLocal';
 import { Comprovante } from './Comprovante';
+import { outrasNotasDaCliente } from './mesmaCliente';
 import { useWakeLock } from './useWakeLock';
 import { usePosicao, type LeituraGps } from './usePosicao';
 import { useCompartilharPosicao } from './useCompartilharPosicao';
@@ -90,7 +91,7 @@ export function Navegacao({
   aoResolver: (
     pedidoId: string,
     resultado: ResultadoEntrega,
-    comprovante?: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean },
+    comprovante?: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean; juntas?: boolean },
     /** A leitura do `watchPosition` desta tela: vira a posição do registro
      * quando a confirmação não espera o GPS (destino "a mapear"). */
     leituraDaTela?: LeituraGps | null,
@@ -428,7 +429,7 @@ export function Navegacao({
   const [comprovanteDe, setComprovanteDe] = useState<ResultadoEntrega | null>(null);
   async function resolver(
     resultado: ResultadoEntrega,
-    comprovante: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean } = {},
+    comprovante: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean; juntas?: boolean } = {},
   ) {
     // ESPERA o resolver do pai (ele aguarda o GPS e pode abrir a guarda de
     // distância) e SÓ FECHA SE REGISTROU. Cancelar a guarda deixa o motorista
@@ -534,6 +535,7 @@ export function Navegacao({
           trilha={trilha}
           modoTrilha={modoTrilha}
           posicao={leitura}
+          rumo={rumoAparelho}
           ajustandoPin={ajustandoPin}
           aoAjustarPin={arrastarPin}
           outrasParadas={outrasParadas}
@@ -744,8 +746,11 @@ export function Navegacao({
                 nomeCliente={parada.nome}
                 // O local ainda a confirmar é marcado pela entrega, como na lista.
                 localAConfirmar={precisaConfirmar && !seguiuSemMarcar}
-                aoConfirmar={({ recebidoPor, foto, marcarLocal }) =>
-                  resolver(comprovanteAtual, { recebidoPor, foto, marcarLocal })
+                outrasNotas={outrasNotasDaCliente([...rota.paradas, ...(rota.excecoes ?? [])], parada.pedidoId).map(
+                  (n) => n.numeroNota ?? n.pedidoId,
+                )}
+                aoConfirmar={({ recebidoPor, foto, marcarLocal, juntas }) =>
+                  resolver(comprovanteAtual, { recebidoPor, foto, marcarLocal, juntas })
                 }
                 aoCancelar={() => {
                   aoCancelarConfirmacao?.(parada.pedidoId);

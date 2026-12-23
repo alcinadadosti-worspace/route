@@ -739,12 +739,37 @@
   50% { opacity: 0.72; }
 }
 
+/* A moldura ocupa o lugar que era do mapa e segura o botão de visão por cima. */
+.mapa-navegacao-moldura {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
 .mapa-navegacao {
   flex: 1;
   min-height: 0;
   height: auto;
 }
 
+.botao-visao {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  min-height: var(--alvo-toque, 48px);
+  padding: 0 14px;
+  background: var(--superficie);
+  color: var(--texto);
+  border: 1px solid var(--borda);
+  border-radius: 10px;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+/* Sem rumo conhecido: a bolinha azul. Com rumo: a seta (o SVG), que gira. */
 .veiculo-marcador {
   width: 18px;
   height: 18px;
@@ -752,6 +777,21 @@
   background: #1d6ef2;
   border: 3px solid #fff;
   box-shadow: 0 0 0 2px rgba(29, 110, 242, 0.35);
+}
+.veiculo-marcador svg {
+  display: none;
+}
+.veiculo-marcador.com-rumo {
+  width: 52px;
+  height: 52px;
+  border-radius: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45));
+}
+.veiculo-marcador.com-rumo svg {
+  display: block;
 }
 
 .nav-painel {
@@ -1434,4 +1474,28 @@
 
 .parada.excecao {
   border-style: dashed;
+}
+
+/* Quem recebeu: 4 alvos grandes, 2 por linha — de pé, com o pacote na mão. */
+.quem-recebeu {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 6px;
+}
+.quem-opcao {
+  min-height: var(--alvo-toque);
+  padding: 8px 10px;
+  border: 2px solid var(--borda);
+  border-radius: 10px;
+  background: var(--superficie);
+  color: var(--texto);
+  font-weight: 700;
+  font-size: 1rem;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.quem-opcao.ativa {
+  border-color: #1d6ef2;
+  background: rgba(29, 110, 242, 0.18);
 }

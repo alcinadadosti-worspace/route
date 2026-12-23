@@ -73,6 +73,7 @@ import {
   lerUltimaMarcacao,
   maisRecente,
 } from './modoRota';
+import { outrasNotasDaCliente } from './mesmaCliente';
 import {
   descartarComprovanteGuardado,
   guardarComprovante,
@@ -571,7 +572,7 @@ export function App() {
   async function resolver(
     pedidoId: string | undefined,
     resultado: ResultadoEntrega,
-    comprovante: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean } = {},
+    comprovante: { recebidoPor?: string | null; foto?: Blob | null; marcarLocal?: boolean; juntas?: boolean } = {},
     leituraDaTela: LeituraGps | null = null,
   ): Promise<boolean> {
     if (!rota || !pedidoId || !usuario) return false;
@@ -695,6 +696,22 @@ export function App() {
         fotoGuardada,
       });
       fotoNoRegistro = fotoGuardada;
+      // As outras notas da MESMA cliente, no mesmo tick e com o mesmo
+      // resultado, posição e nome de quem recebeu — cada uma com o seu
+      // registro de entrega (imutável, um por pedido). Partem das paradas
+      // efetivas, que já têm esta confirmada (remendo), então nenhuma desfaz
+      // a anterior. A foto fica só na primeira: é o mesmo pacote na mão dela.
+      if (comprovante.juntas) {
+        const efetivasDepois = efetivasDaRota(rotaAgora);
+        for (const outra of outrasNotasDaCliente([...efetivasDepois.paradas, ...efetivasDepois.excecoes], pedidoId)) {
+          registrarResultado(rotaAgora, outra.pedidoId, resultado, usuario.uid, {
+            entregaId: novoIdDeEntrega(),
+            posicao,
+            recebidoPor: comprovante.recebidoPor,
+            fotoGuardada: false,
+          });
+        }
+      }
       if (fotoGuardada) void processarFilaComprovantes();
       else if (comprovante.foto) setFotoNaoGuardada(true);
       // DEPOIS do registro, nunca antes: a entrega não espera nem depende do
@@ -772,8 +789,11 @@ export function App() {
         decisao.acao === 'perguntar' &&
         !window.confirm(
           `O local de ${decisao.outraCliente} foi marcado neste mesmo ponto há pouco.\n\n` +
-            `${e.nome} mora na mesma casa, ou é vizinha de porta?\n\n` +
-            'OK — marcar aqui também\nCancelar — não marcar (confirmei de longe)',
+            `${e.nome} MORA AQUI — mesma casa ou vizinha de porta?\n\n` +
+            // 22/12/2026: três clientes deixadas na casa de uma amiga caíram
+            // no OK — "confirmei de longe" não descrevia o caso delas.
+            'OK — sim, ela mora aqui: marcar\n' +
+            'Cancelar — não: deixei com outra pessoa, ou longe da casa dela',
         )
       ) {
         return;
@@ -1622,8 +1642,15 @@ export function App() {
                   resultado={comprovanteAtual.resultado}
                   nomeCliente={p.cliente}
                   localAConfirmar={!p.localConfirmado && !p.entregaEmOutroLocal}
-                  aoConfirmar={({ recebidoPor, foto, marcarLocal }) =>
-                    resolver(p.pedidoId, comprovanteAtual.resultado, { recebidoPor, foto, marcarLocal })
+                  outrasNotas={
+                    rota && p.pedidoId
+                      ? outrasNotasDaCliente([...rota.paradas, ...(rota.excecoes ?? [])], p.pedidoId).map(
+                          (n) => n.numeroNota ?? n.pedidoId,
+                        )
+                      : []
+                  }
+                  aoConfirmar={({ recebidoPor, foto, marcarLocal, juntas }) =>
+                    resolver(p.pedidoId, comprovanteAtual.resultado, { recebidoPor, foto, marcarLocal, juntas })
                   }
                   aoCancelar={() => {
                     if (p.pedidoId) cancelarConfirmacao(p.pedidoId);

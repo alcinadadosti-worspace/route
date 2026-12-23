@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ResultadoEntrega } from '@rota/shared';
 import { redimensionarFoto } from './servicoFotos';
+import { OPCOES_QUEM, ROTULO_QUEM, textoDeQuemRecebeu, type QuemRecebeu } from './quemRecebeu';
 
 /**
  * Comprovante de entrega — o passo entre "cheguei" e "confirmado".
@@ -20,6 +21,7 @@ export function Comprovante({
   resultado,
   nomeCliente,
   localAConfirmar = false,
+  outrasNotas = [],
   aoConfirmar,
   aoCancelar,
 }: {
@@ -32,8 +34,18 @@ export function Comprovante({
    * no fim do dia): pin errado fica gravado para sempre.
    */
   localAConfirmar?: boolean;
+  /** Números das OUTRAS notas da mesma cliente nesta rota que ainda esperam
+   * resultado (`outrasNotasDaCliente`). Vão junto, por padrão: o pacote é um
+   * só na mão dela, e confirmar nota a nota era digitar o nome três vezes. */
+  outrasNotas?: Array<number | string>;
   /** Promessa = a confirmação ainda está correndo (GPS, foto); o botão diz "registrando". */
-  aoConfirmar: (dados: { recebidoPor: string | null; foto: Blob | null; marcarLocal: boolean }) => unknown;
+  aoConfirmar: (dados: {
+    recebidoPor: string | null;
+    foto: Blob | null;
+    marcarLocal: boolean;
+    /** As `outrasNotas` levam o mesmo resultado. */
+    juntas: boolean;
+  }) => unknown;
   aoCancelar: () => void;
 }) {
   /**
@@ -42,8 +54,19 @@ export function Comprovante({
    * ignorado enquanto a primeira gravava. O Voltar continua valendo: desiste.
    */
   const [registrando, setRegistrando] = useState(false);
-  const [recebidoPor, setRecebidoPor] = useState('');
+  /**
+   * Quem recebeu, em um toque. Digitar o nome a cada porta (pedido do
+   * motorista no primeiro dia, 22/12/2026) era o passo mais lento do
+   * comprovante — e o nome digitado saía cada vez de um jeito ("Marido", "vizinha", só o primeiro nome).
+   * Os botões gravam o mesmo texto que ele digitava; "Outra pessoa" abre o
+   * campo para o caso que não cabe neles.
+   */
+  const [quem, setQuem] = useState<QuemRecebeu | null>(null);
+  const [outraPessoa, setOutraPessoa] = useState('');
+  const recebidoPor = textoDeQuemRecebeu(quem, nomeCliente, outraPessoa);
   const [marcarLocal, setMarcarLocal] = useState(true);
+  const [juntas, setJuntas] = useState(true);
+  const vaoJuntas = juntas && outrasNotas.length > 0;
   const [foto, setFoto] = useState<Blob | null>(null);
   const [preparandoFoto, setPreparandoFoto] = useState(false);
   const [erroFoto, setErroFoto] = useState(false);
@@ -70,20 +93,44 @@ export function Comprovante({
     <div className="comprovante">
       {entregue ? (
         <>
-          <label className="comprovante-campo">
+          <div className="comprovante-campo">
             Quem está recebendo?
-            <input
-              type="text"
-              value={recebidoPor}
-              onChange={(e) => setRecebidoPor(e.target.value)}
-              placeholder={`Ex.: ${primeiroNome(nomeCliente)}, vizinha, filho…`}
-              // O limite é de REGRA: `firestore.rules` recusa nome com 120
-              // caracteres ou mais, e a escrita falharia calada.
-              maxLength={100}
-              autoFocus
-              enterKeyHint="done"
-            />
-          </label>
+            <div className="quem-recebeu" role="radiogroup" aria-label="Quem está recebendo">
+              {OPCOES_QUEM.map((opcao) => (
+                <button
+                  key={opcao}
+                  type="button"
+                  role="radio"
+                  aria-checked={quem === opcao}
+                  className={`quem-opcao${quem === opcao ? ' ativa' : ''}`}
+                  onClick={() => {
+                    setQuem(opcao);
+                    // Vizinha recebe na casa DELA: a porta não é a da cliente
+                    // (22/12: clientes deixadas com outra pessoa ficaram com o
+                    // local marcado lá). Desmarca à vista — ele pode marcar de
+                    // novo. "Outra pessoa" não mexe: pode ser em qualquer lugar.
+                    if (opcao === 'vizinho') setMarcarLocal(false);
+                    else if (opcao !== 'outro') setMarcarLocal(true);
+                  }}
+                >
+                  {opcao === 'cliente' ? primeiroNome(nomeCliente) : ROTULO_QUEM[opcao]}
+                </button>
+              ))}
+            </div>
+            {quem === 'outro' && (
+              <input
+                type="text"
+                value={outraPessoa}
+                onChange={(e) => setOutraPessoa(e.target.value)}
+                placeholder="Ex.: filho, sobrinha, dono do mercadinho…"
+                // O limite é de REGRA: `firestore.rules` recusa nome com 120
+                // caracteres ou mais, e a escrita falharia calada.
+                maxLength={100}
+                autoFocus
+                enterKeyHint="done"
+              />
+            )}
+          </div>
           <div className="comprovante-dica">
             Pergunte em voz alta e anote. É o que responde um “não recebi” daqui a um mês.
           </div>
@@ -116,8 +163,28 @@ export function Comprovante({
             📍 Estou na porta de {primeiroNome(nomeCliente)} — marcar este local no mapa
             <small>
               {marcarLocal
-                ? 'O app aprende onde ela mora e usa nas próximas rotas.'
+                ? // 22/12/2026: quatro clientes deixadas com uma amiga, noutra casa,
+                  // ficaram com o local marcado ali — a caixa estava marcada.
+                  'O app aprende onde ela mora. Desmarque se ela NÃO mora aqui: deixou com outra pessoa, em outra casa, na rua.'
                 : 'Sem marcar: o local continua a confirmar na próxima entrega.'}
+            </small>
+          </span>
+        </label>
+      )}
+
+      {outrasNotas.length > 0 && (
+        <label className="comprovante-local">
+          <input type="checkbox" checked={juntas} onChange={(e) => setJuntas(e.target.checked)} />
+          <span>
+            📦 {entregue ? 'Entregar junto' : 'O mesmo para'}{' '}
+            {outrasNotas.length === 1 ? 'a outra nota' : `as outras ${outrasNotas.length} notas`} de{' '}
+            {primeiroNome(nomeCliente)} ({outrasNotas.join(', ')})
+            <small>
+              {juntas
+                ? entregue
+                  ? 'Um comprovante só: o mesmo nome de quem recebeu vale para todas.'
+                  : 'O mesmo motivo fica registrado em todas.'
+                : 'Só esta nota — as outras continuam na lista.'}
             </small>
           </span>
         </label>
@@ -129,9 +196,10 @@ export function Comprovante({
           disabled={preparandoFoto || registrando}
           onClick={() => {
             const emCurso = aoConfirmar({
-              recebidoPor: recebidoPor.trim() || null,
+              recebidoPor,
               foto,
               marcarLocal: entregue && localAConfirmar && marcarLocal,
+              juntas: vaoJuntas,
             });
             if (emCurso instanceof Promise) {
               setRegistrando(true);
@@ -140,11 +208,15 @@ export function Comprovante({
             }
           }}
         >
-          {registrando ? 'Registrando… (lendo o GPS)' : `✔ ${entregue ? 'Confirmar entrega' : 'Registrar insucesso'}`}
+          {registrando
+            ? 'Registrando… (lendo o GPS)'
+            : vaoJuntas
+              ? `✔ ${entregue ? 'Confirmar as' : 'Registrar nas'} ${outrasNotas.length + 1} notas`
+              : `✔ ${entregue ? 'Confirmar entrega' : 'Registrar insucesso'}`}
         </button>
         <button onClick={aoCancelar}>Voltar</button>
       </div>
-      {entregue && !recebidoPor.trim() && (
+      {entregue && !recebidoPor && (
         // Não BLOQUEIA: há entrega em que não dá para anotar (deixou no
         // depósito, ninguém quis dizer o nome). Mas o motorista tem de saber o
         // que está abrindo mão.
