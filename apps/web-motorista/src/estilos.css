@@ -1526,3 +1526,34 @@
   border-color: #1d6ef2;
   background: rgba(29, 110, 242, 0.18);
 }
+
+/* Pedido da foto da fachada logo depois do "Sim, estou na porta". */
+.folha-fachada {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom));
+  background: var(--superficie);
+  border-top: 3px solid var(--ambar);
+  box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.5);
+}
+.folha-fachada p {
+  margin: 0 0 12px;
+}
+.folha-fachada .aviso-local-acoes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.folha-fachada .foto-botao,
+.folha-fachada button {
+  min-height: 56px;
+}
+.folha-fachada .foto-botao {
+  background: var(--laranja-seg);
+  border-color: var(--laranja-seg);
+  color: #121212;
+  font-weight: 700;
+}

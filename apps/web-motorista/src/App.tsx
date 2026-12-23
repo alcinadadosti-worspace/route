@@ -722,6 +722,20 @@ export function App() {
         }
       }
       if (fotoGuardada) void processarFilaComprovantes();
+      // Disse "Sim, estou na porta": a foto da fachada é pedida JÁ, com ele
+      // ainda de frente para a casa. Esperar a decisão do local (GPS, até 8 s
+      // mais) fazia o pedido aparecer depois, no alto da lista, quando ele já
+      // tinha virado as costas (pedido do motorista, 23/12/2026).
+      if (
+        pedirFotoDaFachada({
+          entregue: resultado === 'entregue',
+          naPortaDela: comprovante.marcarLocal === true,
+          entregaEmOutroLocal: tela?.entregaEmOutroLocal ?? false,
+          jaTemFoto: Boolean(cliente?.fotoReferenciaPath),
+        })
+      ) {
+        setFachada({ clienteId: parada.clienteId, nome: tela?.cliente ?? parada.nome, estado: 'pedir' });
+      }
       else if (comprovante.foto) setFotoNaoGuardada(true);
       // DEPOIS do registro, nunca antes: a entrega não espera nem depende do
       // local. Sem leitura feita para a guarda, o GPS é lido agora — já com a
@@ -818,7 +832,6 @@ export function App() {
         precisaoM: leitura?.precisaoM ?? null,
         distanciaDoEnderecoM: decisao.distanciaDoEnderecoM,
       });
-      pedirFachada(true);
       return;
     }
     if (decisao.acao === 'divergente') {
@@ -828,11 +841,10 @@ export function App() {
     // Ele quis marcar e o GPS não deixou: tem de saber que o local ficou para depois.
     if (decisao.motivo === 'sem-gps' || decisao.motivo === 'gps-impreciso') {
       setAvisoLocal({ tipo: 'sem-gps', nome: e.nome });
-      // Disse que está na porta: a fachada é a dela, mesmo sem GPS bom.
-      pedirFachada(true);
       return;
     }
-    // Local já confirmado: está na porta se a leitura bate com ele. Os 300 m
+    // Quem disse "Sim" já teve a foto pedida na confirmação. Aqui sobra o
+    // local já confirmado (sem a pergunta): está na porta se a leitura bate. Os 300 m
     // do "divergente" são folga para não acusar mudança de casa, largos demais
     // para dizer que a casa na frente da câmera é a dela.
     if (decisao.motivo === 'ja-confirmado') {
@@ -849,7 +861,8 @@ export function App() {
           jaTemFoto: e.jaTemFoto,
         })
       ) {
-        setFachada({ clienteId: e.clienteId, nome: e.nome, estado: 'pedir' });
+        // Não troca um pedido ainda aberto (o desta ou o da cliente anterior).
+        setFachada((atual) => atual ?? { clienteId: e.clienteId, nome: e.nome, estado: 'pedir' });
       }
     }
   }
@@ -1456,7 +1469,9 @@ export function App() {
       )}
 
       {fachada && (
-        <div className="aviso-local" role="status">
+        // Folha FIXA embaixo da tela: no alto da lista ela ficava fora da vista
+        // de quem confirmou rolando até a parada.
+        <div className="folha-fachada" role="dialog" aria-label="Foto da fachada">
           {fachada.estado === 'guardada' ? (
             <p>
               ✔ Foto da casa de <strong>{fachada.nome}</strong> no dossiê — sobe quando houver rede.
