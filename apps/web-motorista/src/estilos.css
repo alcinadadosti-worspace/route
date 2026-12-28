@@ -1557,3 +1557,9 @@
   color: #121212;
   font-weight: 700;
 }
+/* A galeria é a saída de emergência: visível, sem disputar com a câmera. */
+.folha-fachada .foto-botao.galeria {
+  background: var(--superficie);
+  border-color: var(--borda);
+  color: var(--texto);
+}

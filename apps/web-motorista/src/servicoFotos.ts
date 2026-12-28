@@ -1,6 +1,7 @@
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db, storage } from './firebase';
+import { atualizarFilaDeFotos, textoDoErroDeEnvio } from './filaDeFotos';
 
 /**
  * Fotos de referência do local (RF-21) — a exceção da estratégia offline
@@ -43,6 +44,39 @@ function fila() {
 const gravarNoAparelho = fila();
 const serializar = fila();
 
+/** Envios em curso: as duas filas podem estar pedidas ao mesmo tempo. */
+let envios = 0;
+function enviar(operacao: () => Promise<void>): Promise<void> {
+  envios += 1;
+  atualizarFilaDeFotos({ enviando: true });
+  return serializar(operacao).finally(() => {
+    envios -= 1;
+    atualizarFilaDeFotos({ enviando: envios > 0 });
+  });
+}
+
+/**
+ * Conta o que espera no aparelho, para a tela dizer. Na cadeia da GRAVAÇÃO:
+ * contar no meio de uma escrita daria número velho. Nunca chamar (esperando)
+ * de dentro de uma operação dessa cadeia — ela esperaria a si mesma.
+ */
+export function contarFilaDeFotos(): Promise<void> {
+  return gravarNoAparelho(async () => {
+    const [fachadas, comprovantes] = [
+      await nomesNaFila(await pastaFila()),
+      await nomesNaFila(await pasta(PASTA_COMPROVANTES)),
+    ];
+    atualizarFilaDeFotos({
+      fachadas: fachadas.map((n) => n.slice(0, -'.jpg'.length)),
+      comprovantes: comprovantes.length,
+      ...(fachadas.length === 0 ? { erroFachada: null } : {}),
+      ...(comprovantes.length === 0 ? { erroComprovante: null } : {}),
+    });
+  }).catch(() => {
+    // Aparelho sem OPFS: não há fila a mostrar; quem guarda a foto avisa.
+  });
+}
+
 /** Reduz a foto da câmera (vários MB) para o tamanho de referência (~100 KB). */
 export async function redimensionarFoto(arquivo: Blob): Promise<Blob> {
   const imagem = await createImageBitmap(arquivo);
@@ -68,20 +102,21 @@ export function enfileirarFoto(clienteId: string, foto: Blob): Promise<void> {
     const escrita = await arquivo.createWritable();
     await escrita.write(foto);
     await escrita.close();
-  }).then(() => void processarFilaFotos());
+  }).then(async () => {
+    // Conta ANTES de a tela dizer "guardada": é por esta contagem que ela sabe
+    // se a foto ainda espera ou já subiu.
+    await contarFilaDeFotos();
+    void processarFilaFotos();
+  });
 }
 
 /** Sobe o que estiver na fila — chamado ao enfileirar, ao abrir o app e ao voltar a rede. */
 export function processarFilaFotos(): Promise<void> {
-  if (!navigator.onLine) return Promise.resolve();
-  return serializar(async () => {
+  if (!navigator.onLine) return contarFilaDeFotos();
+  return enviar(async () => {
     const pasta = await pastaFila();
-    // Nomes primeiro, remoção depois: apagar entradas durante a iteração do
-    // diretório não tem comportamento garantido no OPFS.
-    const nomes: string[] = [];
-    for await (const item of valores(pasta)) {
-      if (item.kind === 'file' && item.name.endsWith('.jpg')) nomes.push(item.name);
-    }
+    const nomes = await nomesNaFila(pasta);
+    let falha: string | null = null;
     for (const nome of nomes) {
       const clienteId = nome.slice(0, -'.jpg'.length);
       const caminho = `clientes/${clienteId}/referencia.jpg`;
@@ -96,17 +131,25 @@ export function processarFilaFotos(): Promise<void> {
         // roda numa cadeia única, travaria também as fotos seguintes, que nem
         // chegariam ao OPFS. É o mesmo padrão do pin e das observações.
         void updateDoc(doc(db, 'clientes', clienteId), { fotoReferenciaPath: caminho }).catch(
-          (erro) => console.error('Falha ao apontar a foto no cliente', erro),
+          (erro) => {
+            console.error('Falha ao apontar a foto no cliente', erro);
+            // Subiu, mas ninguém a acha: o painel procura pelo ponteiro.
+            atualizarFilaDeFotos({ erroFachada: textoDoErroDeEnvio(erro) });
+          },
         );
         // Com as filas separadas, uma foto NOVA do mesmo cliente pode ter sido
         // gravada durante o envio da anterior: só apaga se é a mesma que subiu.
         const agora = await (await pasta.getFileHandle(nome)).getFile();
         if (agora.lastModified === foto.lastModified) await pasta.removeEntry(nome);
-      } catch {
+      } catch (erro) {
         // Sem rede de verdade, Storage ainda não provisionado, etc.:
-        // a foto continua na fila para a próxima tentativa.
+        // a foto continua na fila para a próxima tentativa — e a tela diz por quê.
+        console.error('Falha ao enviar a foto da fachada', erro);
+        falha = textoDoErroDeEnvio(erro);
       }
+      await contarFilaDeFotos();
     }
+    if (nomes.length > 0) atualizarFilaDeFotos({ erroFachada: falha });
   });
 }
 
@@ -125,6 +168,8 @@ export function guardarComprovante(entregaId: string, foto: Blob): Promise<void>
     const escrita = await arquivo.createWritable();
     await escrita.write(foto);
     await escrita.close();
+    // Sem esperar: a confirmação da entrega está parada nesta gravação.
+    void contarFilaDeFotos();
   });
 }
 
@@ -138,6 +183,7 @@ export function descartarComprovanteGuardado(entregaId: string): Promise<void> {
   return gravarNoAparelho(async () => {
     const dir = await pasta(PASTA_COMPROVANTES);
     await dir.removeEntry(`${entregaId}.jpg`).catch(() => {});
+    void contarFilaDeFotos();
   }).catch(() => {});
 }
 
@@ -147,13 +193,11 @@ export function descartarComprovanteGuardado(entregaId: string): Promise<void> {
  * da confirmação (o registro é imutável). Subir o arquivo é tudo.
  */
 export function processarFilaComprovantes(): Promise<void> {
-  if (!navigator.onLine) return Promise.resolve();
-  return serializar(async () => {
+  if (!navigator.onLine) return contarFilaDeFotos();
+  return enviar(async () => {
     const dir = await pasta(PASTA_COMPROVANTES);
-    const nomes: string[] = [];
-    for await (const item of valores(dir)) {
-      if (item.kind === 'file' && item.name.endsWith('.jpg')) nomes.push(item.name);
-    }
+    const nomes = await nomesNaFila(dir);
+    let falha: string | null = null;
     for (const nome of nomes) {
       const entregaId = nome.slice(0, -'.jpg'.length);
       const destino = ref(storage, `entregas/${entregaId}/comprovante.jpg`);
@@ -162,7 +206,7 @@ export function processarFilaComprovantes(): Promise<void> {
         const foto = await arquivo.getFile();
         await uploadBytes(destino, foto, { contentType: 'image/jpeg' });
         await dir.removeEntry(nome);
-      } catch {
+      } catch (erro) {
         // O comprovante é imutável no Storage (`create` sim, sobrescrever não).
         // Então uma falha aqui tem dois significados opostos: ou não subiu, ou
         // JÁ subiu antes e a remoção local é que falhou. Sem distinguir, o
@@ -171,11 +215,28 @@ export function processarFilaComprovantes(): Promise<void> {
           await getDownloadURL(destino);
           await dir.removeEntry(nome);
         } catch {
-          // Não está lá: continua na fila, que é o certo.
+          // Não está lá: continua na fila, que é o certo. Quem explica é a
+          // falha do ENVIO, não a desta consulta.
+          console.error('Falha ao enviar o comprovante', erro);
+          falha = textoDoErroDeEnvio(erro);
         }
       }
+      await contarFilaDeFotos();
     }
+    if (nomes.length > 0) atualizarFilaDeFotos({ erroComprovante: falha });
   });
+}
+
+/**
+ * Nomes primeiro, remoção depois: apagar entradas durante a iteração do
+ * diretório não tem comportamento garantido no OPFS.
+ */
+async function nomesNaFila(dir: FileSystemDirectoryHandle): Promise<string[]> {
+  const nomes: string[] = [];
+  for await (const item of valores(dir)) {
+    if (item.kind === 'file' && item.name.endsWith('.jpg')) nomes.push(item.name);
+  }
+  return nomes;
 }
 
 async function pastaFila(): Promise<FileSystemDirectoryHandle> {

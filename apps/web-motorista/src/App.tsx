@@ -76,6 +76,14 @@ import {
 import { outrasNotasDaCliente } from './mesmaCliente';
 import { pedirFotoDaFachada } from './fachada';
 import {
+  apagarFachadaPendente,
+  gravarFachadaPendente,
+  lerFachadaPendente,
+  textoDaRetomada,
+} from './fachadaPendente';
+import { filaDeFotosAtual, textoDaFila, textoDoErroAoGuardar, useFilaDeFotos } from './filaDeFotos';
+import { BotoesDeFoto } from './BotoesDeFoto';
+import {
   descartarComprovanteGuardado,
   enfileirarFoto,
   guardarComprovante,
@@ -318,9 +326,20 @@ export function App() {
       void processarFilaFotos();
       void processarFilaComprovantes();
     };
+    // Voltar ao app também tenta: com sinal fraco o envio falha sem que a rede
+    // "caia", o `online` nunca dispara, e a foto só subia ao reabrir o app.
+    const aoVoltar = () => {
+      if (document.visibilityState !== 'visible' || filaDeFotosAtual().enviando) return;
+      void processarFilaFotos();
+      void processarFilaComprovantes();
+    };
     retomar();
     window.addEventListener('online', retomar);
-    return () => window.removeEventListener('online', retomar);
+    document.addEventListener('visibilitychange', aoVoltar);
+    return () => {
+      window.removeEventListener('online', retomar);
+      document.removeEventListener('visibilitychange', aoVoltar);
+    };
   }, [usuario]);
 
   // CD de partida da rota publicada. Identidade presa ao id da rota: cada
@@ -463,13 +482,24 @@ export function App() {
   const [avisoLocal, setAvisoLocal] = useState<AvisoLocal | null>(null);
   /** Foto da fachada a pedir depois da entrega (`pedirFotoDaFachada`). */
   const [fachada, setFachada] = useState<{
+    uid: string;
     clienteId: string;
     nome: string;
     estado: 'pedir' | 'guardando' | 'guardada' | 'erro';
-  } | null>(null);
+    /** O que houve: a página morreu na câmera, ou o erro ao guardar. */
+    aviso?: string | null;
+  } | null>(() => {
+    // O Android matou o app com a câmera aberta: o pedido volta com a tela.
+    const p = lerFachadaPendente();
+    return p && { uid: p.uid, clienteId: p.clienteId, nome: p.nome, estado: 'pedir', aviso: textoDaRetomada(p.fase) };
+  });
+  const filaDeFotos = useFilaDeFotos();
   /** A última cliente cujo local foi marcado neste aparelho (`decidirLocalDaEntrega`).
    * A memória é o reserva de quando o aparelho não guarda (ver `lerUltimaMarcacao`). */
   const ultimaMarcacaoRef = useRef<UltimaMarcacao | null>(null);
+  /** O pedido de AGORA, para quem decide depois de esperar o GPS. */
+  const fachadaRef = useRef(fachada);
+  fachadaRef.current = fachada;
 
   /**
    * Rota PRÓPRIA ou AUTOMATIZADA, por rota. Sem escolha guardada, abre no modo
@@ -735,7 +765,7 @@ export function App() {
           jaTemFoto: Boolean(cliente?.fotoReferenciaPath),
         })
       ) {
-        setFachada({ clienteId: parada.clienteId, nome: tela?.cliente ?? parada.nome, estado: 'pedir' });
+        abrirPedidoDaFachada(parada.clienteId, tela?.cliente ?? parada.nome, usuario.uid);
       }
       // DEPOIS do registro, nunca antes: a entrega não espera nem depende do
       // local. Sem leitura feita para a guarda, o GPS é lido agora — já com a
@@ -825,6 +855,7 @@ export function App() {
         setFachada((atual) =>
           atual?.clienteId === e.clienteId && atual.estado === 'pedir' ? null : atual,
         );
+        apagarFachadaPendente(e.clienteId);
         return;
       }
       confirmarPin(e.clienteId, decisao.ponto, uid, decisao.pontoDoEndereco);
@@ -866,25 +897,45 @@ export function App() {
         })
       ) {
         // Não troca um pedido ainda aberto (o desta ou o da cliente anterior).
-        setFachada((atual) => atual ?? { clienteId: e.clienteId, nome: e.nome, estado: 'pedir' });
+        if (fachadaRef.current?.uid !== uid) abrirPedidoDaFachada(e.clienteId, e.nome, uid);
       }
     }
   }
 
-  async function guardarFachada(evento: React.ChangeEvent<HTMLInputElement>) {
-    const arquivo = evento.target.files?.[0];
-    evento.target.value = '';
+  /** Na tela E no aparelho: a câmera, no toque seguinte, pode matar a página. */
+  function abrirPedidoDaFachada(clienteId: string, nome: string, uid: string) {
+    gravarFachadaPendente({ uid, clienteId, nome, fase: 'pedir' });
+    setFachada({ uid, clienteId, nome, estado: 'pedir' });
+  }
+
+  async function guardarFachada(arquivo: File) {
     const alvo = fachada;
-    if (!arquivo || !alvo) return;
-    setFachada({ ...alvo, estado: 'guardando' });
+    if (!alvo) return;
+    const { uid, clienteId, nome } = alvo;
+    // Se morrer daqui para a frente, foi preparando a foto, e não na câmera.
+    gravarFachadaPendente({ uid, clienteId, nome, fase: 'guardando' });
+    setFachada({ uid, clienteId, nome, estado: 'guardando' });
+    // Só mexe na folha se ela ainda é DESTA cliente: uma entrega confirmada
+    // enquanto a foto era preparada já abriu o pedido da próxima.
+    const concluir = (estado: 'guardada' | 'erro', aviso: string | null = null) =>
+      setFachada((atual) =>
+        atual?.clienteId === clienteId ? { uid, clienteId, nome, estado, aviso } : atual,
+      );
     try {
       // A MESMA fila do dossiê (OPFS, sobe quando houver rede): a foto é a
       // referência da cliente, não do pedido.
-      await enfileirarFoto(alvo.clienteId, await redimensionarFoto(arquivo));
+      await enfileirarFoto(clienteId, await redimensionarFoto(arquivo));
+      apagarFachadaPendente(clienteId);
       navigator.vibrate?.(80);
-      setFachada({ ...alvo, estado: 'guardada' });
-    } catch {
-      setFachada({ ...alvo, estado: 'erro' });
+      concluir('guardada');
+    } catch (erro) {
+      console.error('Falha ao guardar a foto da fachada', erro);
+      // O erro já está na tela: se o app fechar depois, a volta só refaz o pedido,
+      // sem dizer que a foto se perdeu porque o app fechou.
+      if (lerFachadaPendente()?.clienteId === clienteId) {
+        gravarFachadaPendente({ uid, clienteId, nome, fase: 'pedir' });
+      }
+      concluir('erro', textoDoErroAoGuardar(erro));
     }
   }
 
@@ -1361,6 +1412,31 @@ export function App() {
           </button>
         </div>
       )}
+      {/* Foto parada no aparelho: sem isto ninguém sabia que ela existia. */}
+      {(textoDaFila(filaDeFotos) || filaDeFotos.erroFachada || filaDeFotos.erroComprovante) && (
+        <div className="aviso-outra-rota aviso-dispensavel" role="status">
+          {textoDaFila(filaDeFotos) && (
+            <p>
+              📷 {textoDaFila(filaDeFotos)}
+              {filaDeFotos.enviando ? ' — enviando…' : ''}. Não limpe os dados do app até subir.
+            </p>
+          )}
+          {filaDeFotos.erroFachada && <p>⚠ Fachada: {filaDeFotos.erroFachada}</p>}
+          {filaDeFotos.erroComprovante && <p>⚠ Comprovante: {filaDeFotos.erroComprovante}</p>}
+          {textoDaFila(filaDeFotos) && (
+            <button
+              type="button"
+              disabled={filaDeFotos.enviando}
+              onClick={() => {
+                void processarFilaFotos();
+                void processarFilaComprovantes();
+              }}
+            >
+              Enviar agora
+            </button>
+          )}
+        </div>
+      )}
       {fotoNaoGuardada && (
         <div className="aviso-outra-rota aviso-dispensavel" role="alert">
           <p>
@@ -1472,29 +1548,46 @@ export function App() {
         </div>
       )}
 
-      {fachada && (
+      {fachada && fachada.uid === usuario.uid && (
         // Folha FIXA embaixo da tela: no alto da lista ela ficava fora da vista
         // de quem confirmou rolando até a parada.
         <div className="folha-fachada" role="dialog" aria-label="Foto da fachada">
           {fachada.estado === 'guardada' ? (
             <p>
-              ✔ Foto da casa de <strong>{fachada.nome}</strong> no dossiê — sobe quando houver rede.
+              ✔ Foto da casa de <strong>{fachada.nome}</strong>{' '}
+              {filaDeFotos.fachadas.includes(fachada.clienteId)
+                ? 'guardada no celular, esperando envio.'
+                : 'enviada.'}
             </p>
           ) : (
             <p>
               📷 <strong>Foto da fachada de {fachada.nome}</strong> — fica no dossiê dela: o próximo
               motorista reconhece a casa ao chegar.
-              {fachada.estado === 'erro' && ' ⚠ Não deu para guardar — tente de novo.'}
             </p>
           )}
+          {fachada.aviso && <p role="alert">⚠ {fachada.aviso}</p>}
           <div className="aviso-local-acoes">
             {fachada.estado !== 'guardada' && (
-              <label className="foto-botao">
-                {fachada.estado === 'guardando' ? 'guardando…' : '📷 Fotografar a fachada'}
-                <input type="file" accept="image/*" capture="environment" hidden onChange={guardarFachada} />
-              </label>
+              <BotoesDeFoto
+                rotuloCamera="Fotografar a fachada"
+                ocupado={fachada.estado === 'guardando'}
+                aoAbrirCamera={() =>
+                  gravarFachadaPendente({
+                    uid: fachada.uid,
+                    clienteId: fachada.clienteId,
+                    nome: fachada.nome,
+                    fase: 'camera',
+                  })
+                }
+                aoEscolher={(arquivo) => void guardarFachada(arquivo)}
+              />
             )}
-            <button onClick={() => setFachada(null)}>
+            <button
+              onClick={() => {
+                apagarFachadaPendente(fachada.clienteId);
+                setFachada(null);
+              }}
+            >
               {fachada.estado === 'guardada' ? 'OK' : 'Agora não'}
             </button>
           </div>

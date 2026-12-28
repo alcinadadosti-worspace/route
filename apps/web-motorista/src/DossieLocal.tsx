@@ -1,9 +1,12 @@
-import { useEffect, useState, type ChangeEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { getDownloadURL, ref } from 'firebase/storage';
 import type { Cliente } from '@rota/shared';
-import { db, storage } from './firebase';
+import { auth, db, storage } from './firebase';
 import { enfileirarFoto, redimensionarFoto } from './servicoFotos';
+import { BotoesDeFoto } from './BotoesDeFoto';
+import { apagarFachadaPendente, gravarFachadaPendente } from './fachadaPendente';
+import { textoDoErroAoGuardar, useFilaDeFotos } from './filaDeFotos';
 
 /**
  * Dossiê do local (RF-21): foto da fachada/referência e observação livre,
@@ -12,25 +15,33 @@ import { enfileirarFoto, redimensionarFoto } from './servicoFotos';
  */
 export function DossieLocal({ cliente }: { cliente: { id: string } & Cliente }) {
   const [observacoes, setObservacoes] = useState(cliente.observacoes);
-  const [fotoNaFila, setFotoNaFila] = useState(false);
+  const [guardando, setGuardando] = useState(false);
+  const [erroFoto, setErroFoto] = useState<string | null>(null);
+  // Da fila de verdade, não do estado da tela: sobrevive ao app reaberto.
+  const fotoNaFila = useFilaDeFotos().fachadas.includes(cliente.id);
 
-  const [erroFoto, setErroFoto] = useState(false);
+  /** Se o Android matar o app agora, a lista pede a foto dela de novo na volta. */
+  function lembrar(fase: 'camera' | 'guardando') {
+    const uid = auth.currentUser?.uid;
+    if (uid) gravarFachadaPendente({ uid, clienteId: cliente.id, nome: cliente.nome, fase });
+  }
 
-  async function aoEscolherFoto(evento: ChangeEvent<HTMLInputElement>) {
-    const arquivo = evento.target.files?.[0];
-    // Limpa o input: escolher o mesmo arquivo de novo deve disparar o change.
-    evento.target.value = '';
-    if (!arquivo) return;
-    setErroFoto(false);
+  async function aoEscolherFoto(arquivo: File) {
+    setErroFoto(null);
+    setGuardando(true);
+    lembrar('guardando');
     try {
       const reduzida = await redimensionarFoto(arquivo);
       await enfileirarFoto(cliente.id, reduzida);
-      setFotoNaFila(true);
       navigator.vibrate?.(80);
     } catch (erro) {
       // Aparelho sem OPFS/canvas: melhor avisar do que perder a foto calado.
       console.error('Falha ao guardar a foto', erro);
-      setErroFoto(true);
+      setErroFoto(textoDoErroAoGuardar(erro));
+    } finally {
+      // Guardada, ou com o erro na tela: não há o que retomar.
+      apagarFachadaPendente(cliente.id);
+      setGuardando(false);
     }
   }
 
@@ -49,16 +60,14 @@ export function DossieLocal({ cliente }: { cliente: { id: string } & Cliente }) 
       {cliente.fotoReferenciaPath && (
         <FotoReferencia caminho={cliente.fotoReferenciaPath} alt={`Referência de ${cliente.nome}`} />
       )}
-      {fotoNaFila && !cliente.fotoReferenciaPath && (
-        <div className="dossie-fila">📷 Foto guardada — sobe quando houver rede</div>
-      )}
-      {erroFoto && (
-        <div className="dossie-fila">⚠ Não deu para guardar a foto neste aparelho — tente de novo</div>
-      )}
-      <label className="foto-botao">
-        📷 {temFoto ? 'Trocar foto de referência' : 'Fotografar referência do local'}
-        <input type="file" accept="image/*" capture="environment" hidden onChange={aoEscolherFoto} />
-      </label>
+      {fotoNaFila && <div className="dossie-fila">📷 Foto guardada no celular, esperando envio</div>}
+      {erroFoto && <div className="dossie-fila">⚠ {erroFoto}</div>}
+      <BotoesDeFoto
+        rotuloCamera={temFoto ? 'Trocar foto de referência' : 'Fotografar referência do local'}
+        ocupado={guardando}
+        aoAbrirCamera={() => lembrar('camera')}
+        aoEscolher={(arquivo) => void aoEscolherFoto(arquivo)}
+      />
       {/* O LIMITE É DE REGRA, não de gosto: `firestore.rules` recusa observação
           com 2000 caracteres ou mais. Sem este teto, o motorista escreveria um
           texto longo, a escrita seria rejeitada no servidor, o catch engoliria o
