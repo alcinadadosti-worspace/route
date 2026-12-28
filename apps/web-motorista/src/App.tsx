@@ -908,7 +908,7 @@ export function App() {
     setFachada({ uid, clienteId, nome, estado: 'pedir' });
   }
 
-  async function guardarFachada(arquivo: File) {
+  async function guardarFachada(arquivo: Blob) {
     const alvo = fachada;
     if (!alvo) return;
     const { uid, clienteId, nome } = alvo;
@@ -1577,6 +1577,14 @@ export function App() {
                     clienteId: fachada.clienteId,
                     nome: fachada.nome,
                     fase: 'camera',
+                  })
+                }
+                aoDesistirDaCamera={() =>
+                  gravarFachadaPendente({
+                    uid: fachada.uid,
+                    clienteId: fachada.clienteId,
+                    nome: fachada.nome,
+                    fase: 'pedir',
                   })
                 }
                 aoEscolher={(arquivo) => void guardarFachada(arquivo)}

@@ -1,47 +1,64 @@
-import type { ChangeEvent } from 'react';
+import { useState, type ChangeEvent } from 'react';
+import { CameraNoApp } from './CameraNoApp';
 
 /**
- * Câmera ou galeria. A galeria não é conveniência: com `capture`, o Android
- * pode matar o app enquanto a câmera está aberta e a foto não fica em lugar
- * nenhum. Tirada pela câmera do celular, ela já está salva quando ele volta
- * aqui para escolhê-la — e, se o app morrer de novo, continua lá.
+ * Câmera ou galeria. A câmera abre DENTRO do app (ver `CameraNoApp`): a do
+ * celular fazia o Android matar o app, e a foto não ficava em lugar nenhum. A
+ * galeria continua ao lado: o que foi fotografado fora daqui já está salvo.
  */
 export function BotoesDeFoto({
   rotuloCamera,
   ocupado = false,
   aoAbrirCamera,
+  aoDesistirDaCamera,
   aoEscolher,
 }: {
   rotuloCamera: string;
   ocupado?: boolean;
-  /** Antes de sair para a câmera: a última chance de anotar o pedido. */
-  aoAbrirCamera: () => void;
-  aoEscolher: (arquivo: File) => void;
+  /** Antes de ligar a câmera: a última chance de anotar o pedido. */
+  aoAbrirCamera?: () => void;
+  /** Voltou sem foto: o app não morreu, e a anotação não pode dizer que sim. */
+  aoDesistirDaCamera?: () => void;
+  aoEscolher: (foto: Blob) => void;
 }) {
+  const [cameraAberta, setCameraAberta] = useState(false);
+
   function escolher(evento: ChangeEvent<HTMLInputElement>) {
     const arquivo = evento.target.files?.[0];
     // Limpa o input: escolher o mesmo arquivo de novo deve disparar o change.
     evento.target.value = '';
     if (arquivo) aoEscolher(arquivo);
   }
+
   return (
     <>
-      <label className="foto-botao">
+      <button
+        type="button"
+        className="foto-botao"
+        disabled={ocupado}
+        onClick={() => {
+          aoAbrirCamera?.();
+          setCameraAberta(true);
+        }}
+      >
         {ocupado ? 'guardando…' : `📷 ${rotuloCamera}`}
-        <input
-          type="file"
-          accept="image/*"
-          capture="environment"
-          hidden
-          disabled={ocupado}
-          onClick={aoAbrirCamera}
-          onChange={escolher}
-        />
-      </label>
+      </button>
       <label className="foto-botao galeria">
         🖼 Escolher da galeria
         <input type="file" accept="image/*" hidden disabled={ocupado} onChange={escolher} />
       </label>
+      {cameraAberta && (
+        <CameraNoApp
+          aoFotografar={(foto) => {
+            setCameraAberta(false);
+            aoEscolher(foto);
+          }}
+          aoFechar={() => {
+            setCameraAberta(false);
+            aoDesistirDaCamera?.();
+          }}
+        />
+      )}
     </>
   );
 }

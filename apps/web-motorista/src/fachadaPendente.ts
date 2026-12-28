@@ -68,7 +68,7 @@ export function apagarFachadaPendente(clienteId?: string): void {
 
 /**
  * O que dizer ao motorista quando o pedido volta com o app reaberto. "Se você
- * já tirou": cancelar a câmera deixa a mesma marca, e o app não sabe a diferença.
+ * já tirou": a marca é de quando a câmera ABRIU, e o app não sabe se houve foto.
  */
 export function textoDaRetomada(fase: FachadaPendente['fase']): string | null {
   if (fase === 'camera') {

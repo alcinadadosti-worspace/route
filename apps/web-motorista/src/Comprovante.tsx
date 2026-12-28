@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { ResultadoEntrega } from '@rota/shared';
 import { redimensionarFoto } from './servicoFotos';
+import { BotoesDeFoto } from './BotoesDeFoto';
+import { textoDoErroAoGuardar } from './filaDeFotos';
 import { OPCOES_QUEM, ROTULO_QUEM, textoDeQuemRecebeu, type QuemRecebeu } from './quemRecebeu';
 
 /**
@@ -68,7 +70,7 @@ export function Comprovante({
   const vaoJuntas = juntas && outrasNotas.length > 0;
   const [foto, setFoto] = useState<Blob | null>(null);
   const [preparandoFoto, setPreparandoFoto] = useState(false);
-  const [erroFoto, setErroFoto] = useState(false);
+  const [erroFoto, setErroFoto] = useState<string | null>(null);
   const entregue = resultado === 'entregue';
   const perguntarPorta = entregue && localAConfirmar;
   const rotuloConfirmar = vaoJuntas
@@ -91,18 +93,14 @@ export function Comprovante({
     }
   }
 
-  async function aoEscolherFoto(evento: React.ChangeEvent<HTMLInputElement>) {
-    const arquivo = evento.target.files?.[0];
-    // Zera o input para permitir REPETIR a mesma foto depois de um erro — sem
-    // isto o `change` não dispara de novo e o botão parece morto.
-    evento.target.value = '';
-    if (!arquivo) return;
+  async function aoEscolherFoto(arquivo: Blob) {
     setPreparandoFoto(true);
-    setErroFoto(false);
+    setErroFoto(null);
     try {
       setFoto(await redimensionarFoto(arquivo));
-    } catch {
-      setErroFoto(true);
+    } catch (erro) {
+      console.error('Falha ao preparar a foto', erro);
+      setErroFoto(textoDoErroAoGuardar(erro));
     } finally {
       setPreparandoFoto(false);
     }
@@ -159,15 +157,16 @@ export function Comprovante({
           confirmar, e que fica no dossiê da cliente (`pedirFotoDaFachada`). */}
       {!entregue && (
         <>
-          <label className="foto-botao">
-            📷 {foto ? 'Trocar foto' : 'Fotografar a situação'}
-            <input type="file" accept="image/*" capture="environment" hidden onChange={aoEscolherFoto} />
-          </label>
+          {/* Pela câmera do celular, o app morto levava junto o insucesso
+              aberto: a foto vive só aqui até ele confirmar. */}
+          <BotoesDeFoto
+            rotuloCamera={foto ? 'Trocar foto' : 'Fotografar a situação'}
+            ocupado={preparandoFoto || registrando}
+            aoEscolher={(arquivo) => void aoEscolherFoto(arquivo)}
+          />
           {preparandoFoto && <div className="comprovante-dica">preparando a foto…</div>}
           {foto && !preparandoFoto && <div className="comprovante-dica">✔ Foto anexada</div>}
-          {erroFoto && (
-            <div className="comprovante-dica">⚠ Não deu para preparar a foto — tente de novo</div>
-          )}
+          {erroFoto && <div className="comprovante-dica">⚠ {erroFoto}</div>}
         </>
       )}
 

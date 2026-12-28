@@ -1563,3 +1563,53 @@
   border-color: var(--borda);
   color: var(--texto);
 }
+
+/* Câmera dentro do app: tela cheia, preta nos dois temas. */
+.camera-app {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: #000;
+  color: #fff;
+}
+.camera-app[open] {
+  display: flex;
+  flex-direction: column;
+}
+.camera-imagem,
+.camera-erro {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+}
+/* `contain`: o que ele vê é o que sai na foto. */
+.camera-imagem {
+  object-fit: contain;
+}
+.camera-erro {
+  display: grid;
+  place-content: center;
+  padding: 24px;
+  line-height: 1.5;
+}
+.camera-acoes {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+}
+.camera-acoes button,
+.camera-acoes .foto-botao {
+  min-height: 56px;
+  background: #1c1c1e;
+  color: #fff;
+}
+.camera-acoes .camera-principal {
+  background: var(--laranja-seg);
+  color: #121212;
+  font-weight: 700;
+}

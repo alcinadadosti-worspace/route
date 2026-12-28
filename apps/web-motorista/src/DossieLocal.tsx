@@ -26,7 +26,7 @@ export function DossieLocal({ cliente }: { cliente: { id: string } & Cliente }) 
     if (uid) gravarFachadaPendente({ uid, clienteId: cliente.id, nome: cliente.nome, fase });
   }
 
-  async function aoEscolherFoto(arquivo: File) {
+  async function aoEscolherFoto(arquivo: Blob) {
     setErroFoto(null);
     setGuardando(true);
     lembrar('guardando');
@@ -66,6 +66,7 @@ export function DossieLocal({ cliente }: { cliente: { id: string } & Cliente }) 
         rotuloCamera={temFoto ? 'Trocar foto de referência' : 'Fotografar referência do local'}
         ocupado={guardando}
         aoAbrirCamera={() => lembrar('camera')}
+        aoDesistirDaCamera={() => apagarFachadaPendente(cliente.id)}
         aoEscolher={(arquivo) => void aoEscolherFoto(arquivo)}
       />
       {/* O LIMITE É DE REGRA, não de gosto: `firestore.rules` recusa observação
