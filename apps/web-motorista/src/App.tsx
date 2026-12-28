@@ -33,6 +33,7 @@ import { LimiteDeErro } from './LimiteDeErro';
 import { Login } from './Login';
 import { Navegacao } from './Navegacao';
 import { DossieLocal, FotoReferencia } from './DossieLocal';
+import { ChecklistVeicular } from './ChecklistVeicular';
 import { Comprovante } from './Comprovante';
 import { useAutenticacao } from './useAutenticacao';
 import { useAtualizacao } from './useAtualizacao';
@@ -1253,6 +1254,10 @@ export function App() {
         <div className="faixa-rota">ROTA PUBLICADA · {rota.distanciaTotalKm} km · {Math.floor(rota.duracaoTotalMin / 60)}h{String(rota.duracaoTotalMin % 60).padStart(2, '0')}</div>
       )}
 
+      {/* Fora do bloco da rota: a vistoria da saída pode vir antes de o Admin
+          Estoque publicar. */}
+      <ChecklistVeicular texto="Checklist do veículo" />
+
       {mapaOffline.pronto && (mapaOffline.baixando != null || mapaOffline.atualizacao) && (
         <section className="mapa-offline">
           <div className="mapa-offline-info">
@@ -1926,6 +1931,8 @@ export function App() {
           ↺ Reabrir rota
         </button>
       )}
+      {/* De novo no fim: na volta é aqui que ele está, fechando a rota. */}
+      <ChecklistVeicular texto="Voltou? Checklist do veículo" />
       </>
       )}
 

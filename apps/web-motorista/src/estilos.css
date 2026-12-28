@@ -1147,6 +1147,21 @@
   color: var(--ambar);
 }
 
+.checklist-veicular {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--alvo-toque);
+  margin: 12px 0;
+  padding: 0 14px;
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  background: var(--superficie);
+  color: var(--texto);
+  font-weight: 700;
+  text-decoration: none;
+}
+
 /* Comprovante de entrega — o passo entre "cheguei" e "confirmado". */
 .comprovante {
   border: 1px solid var(--ambar);
