@@ -70,6 +70,11 @@ export function codCdDoCd(cdId: string): string | null {
   return Object.entries(CD_POR_CODCD).find(([, cd]) => cd.cdId === cdId)?.[0] ?? null;
 }
 
+/** O CD de um `CodCD` do ERP. */
+export function cdDoCodCd(codCd: string): string | null {
+  return CD_POR_CODCD[codCd]?.cdId ?? null;
+}
+
 export function relatorioVazio(): RelatorioImportacao {
   return {
     total: 0,
@@ -89,10 +94,15 @@ export function relatorioVazio(): RelatorioImportacao {
   };
 }
 
+/** Conta de um CD só não importa o que não se sabe de quem é: entraria sem CD,
+ * e ela mesma não o veria depois. */
+export const MOTIVO_SEM_CD = 'CD não reconhecido — só a conta geral importa este pedido';
+
 export async function importarPlanilha(
   nomeArquivo: string,
   conteudo: Uint8Array,
   repo: Repositorio,
+  opcoes: { cdPermitido?: string | null } = {},
 ): Promise<RelatorioImportacao> {
   const relatorio = relatorioVazio();
   const leitura = lerPlanilha(conteudo);
@@ -101,7 +111,7 @@ export async function importarPlanilha(
     relatorio.rejeitados.push({ arquivo: nomeArquivo, motivo: leitura.motivo });
     return relatorio;
   }
-  await importarLinhas(leitura.linhas, repo, relatorio);
+  await importarLinhas(leitura.linhas, repo, relatorio, opcoes);
   return relatorio;
 }
 
@@ -114,12 +124,17 @@ export async function importarPlanilha(
  *
  * `clientesExistentes` evita reler a coleção quando quem chama já leu (o
  * romaneio lê para casar os nomes).
+ *
+ * `cdPermitido`: a conta que importa é de um CD só. As linhas do outro nem são
+ * olhadas — nem as canceladas, que apagariam pedido de lá. O `repo` continua o
+ * da base INTEIRA: com ele filtrado, o pedido que já entrou pelo outro CD não
+ * contaria como repetido e seria gravado por cima.
  */
 export async function importarLinhas(
   linhasLidas: LinhaPlanilha[],
   repo: Repositorio,
   relatorio: RelatorioImportacao,
-  opcoes: { clientesExistentes?: Array<{ id: string } & Cliente> } = {},
+  opcoes: { clientesExistentes?: Array<{ id: string } & Cliente>; cdPermitido?: string | null } = {},
 ): Promise<void> {
   // Pedidos e cancelados: só os códigos DESTAS linhas. Ler a coleção inteira
   // (que só cresce: cada entrega fica) para conferir um romaneio de 40 linhas
@@ -194,6 +209,14 @@ export async function importarLinhas(
   for (const linha of linhas) {
     relatorio.total += 1;
     const rotulo = `pedido ${linha.codigoPedido}`;
+    const cd =
+      (linha.estrutura ? CD_POR_ESTRUTURA[linha.estrutura] : undefined) ??
+      (linha.codCd ? CD_POR_CODCD[linha.codCd] : undefined);
+    if (opcoes.cdPermitido && cd?.cdId !== opcoes.cdPermitido) {
+      if (cd) relatorio.foraDoCd = (relatorio.foraDoCd ?? 0) + 1;
+      else relatorio.rejeitados.push({ arquivo: rotulo, motivo: MOTIVO_SEM_CD });
+      continue;
+    }
     // CPF ou e-mail no NomePessoa (a regra do leitor do cadastro): o documento
     // não vai para o cliente, para o relatório nem para a tela do motorista —
     // mas o pedido ENTRA. Travar a entrega por causa do nome seria pior.
@@ -295,9 +318,6 @@ export async function importarLinhas(
     vistos.add(linha.codigoPedido);
     if (linha.codigoExterno) vistos.add(linha.codigoExterno);
 
-    const cd =
-      (linha.estrutura ? CD_POR_ESTRUTURA[linha.estrutura] : undefined) ??
-      (linha.codCd ? CD_POR_CODCD[linha.codCd] : undefined);
     relatorio.porCd[cd?.cdId ?? '—'] = (relatorio.porCd[cd?.cdId ?? '—'] ?? 0) + 1;
 
     // Retirada usa o endereço do CADASTRO: o bloco de entrega dessas linhas
@@ -621,7 +641,23 @@ export async function importarLinhas(
 
   // Um a um e depois das gravações: são poucos por remessa (9 no ciclo 11
   // inteiro), e cada um pode mexer numa rota — o mesmo caminho do botão Apagar.
+  const deOutroCd = new Set<LinhaPlanilha>();
   for (const { linha, id } of canceladosJaImportados) {
+    // A planilha o põe neste CD, mas aqui ele está no outro: a conta de um CD
+    // não apaga pedido do outro. Nem o marca como cancelado — marcado, a
+    // importação seguinte da conta geral o pularia, e ele nunca sairia.
+    if (opcoes.cdPermitido) {
+      const pedido = await repo.obterPedido(id);
+      if (pedido && pedido.cdId !== opcoes.cdPermitido) {
+        deOutroCd.add(linha);
+        relatorio.alertas.push({
+          clienteId: '',
+          nome: `Pedido ${linha.codigoPedido}`,
+          mensagem: 'cancelado no ERP, mas no sistema está em outro CD — não foi apagado. Peça a quem usa a conta geral para conferir.',
+        });
+        continue;
+      }
+    }
     const resultado = await apagarCancelado(repo, linha, id);
     if (resultado.apagado) {
       relatorio.canceladasApagadas = (relatorio.canceladasApagadas ?? 0) + 1;
@@ -634,7 +670,7 @@ export async function importarLinhas(
   // O pedido do site fica marcado pelos DOIS códigos: só pelo da planilha, o
   // mesmo pacote reenviado pelo romaneio ("NNN-1") voltava depois de apagado.
   await repo.registrarCancelados(
-    canceladosNovos.flatMap((l) =>
+    canceladosNovos.filter((l) => !deOutroCd.has(l)).flatMap((l) =>
       [l.codigoPedido, ...(l.codigoExterno ? [l.codigoExterno] : [])].map((id) => ({
         id,
         dados: { notaFiscal: l.notaFiscal, clienteId: l.pessoa, registradoEm },

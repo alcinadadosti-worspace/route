@@ -82,6 +82,10 @@ navegador estar rodando outra versão — não um bug no código.
 - **Não importar `virtual:pwa-register`**: em `autoUpdate` ele embute `location.reload()` e
   recarrega a página no meio do trabalho. O registro do SW é manual (`useAtualizacao`).
 - **`allow create` no Storage não barra sobrescrita** — use `resource == null`.
+- **Conta do escritório pode ser de um CD só** (claim `cd`; sem ele, geral). A trava é o
+  `RepositorioDoCd`: handler novo usa `repoDe(req)`, nunca o `base` — este é só para manutenção dos
+  dois CDs e para a importação, que recebe `cdPermitido` porque o dedupe precisa da base inteira.
+  Cliente não tem CD: é de quem tem pedido dele.
 - `entregas` é imutável por regra: o que precisa ser gravado depois (recibo enviado, chegada)
   mora na **parada**, dentro do doc da rota.
 - Toda escrita de `paradas`/`excecoes` pelo app manda de volta a `versaoPainel` que viu; toda

@@ -37,6 +37,7 @@ const OPCIONAIS = [
   'romaneios',
   'digitados',
   'semCadastro',
+  'foraDoCd',
   'revendedoras',
   'clientesAtualizados',
 ] as const;

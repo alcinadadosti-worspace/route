@@ -15,8 +15,13 @@ service cloud.firestore {
     function papel() {
       return logado() ? request.auth.token.get('papel', '') : '';
     }
+    // Só a conta GERAL lê direto do banco. A de um CD só (claim `cd`) passa
+    // sempre pela API, que filtra por CD: aqui o cliente nem tem CD para
+    // comparar. O painel não usa o Firestore direto, então nada se perde — e
+    // sem isto a divisão valia na tela, mas não para quem usasse o SDK.
     function escritorio() {
-      return papel() == 'admin' || papel() == 'operador';
+      return (papel() == 'admin' || papel() == 'operador')
+        && request.auth.token.get('cd', null) == null;
     }
     // Conta com papel ATRIBUÍDO pelo criar-usuario — não basta existir no Auth.
     // Fecha o buraco do autocadastro: se o signup do Firebase estiver aberto

@@ -1,5 +1,6 @@
 import { getAuth } from 'firebase-admin/auth';
 import { appFirebase } from '../firebase.js';
+import { cdDoClaim } from './acesso.js';
 
 /**
  * Autenticação da API (fecha a pendência "API aberta" da seção 13). Os apps
@@ -13,6 +14,8 @@ import { appFirebase } from '../firebase.js';
 export interface UsuarioAutenticado {
   uid: string;
   papel: string;
+  /** CD a que a conta do escritório é restrita; ausente/null = conta geral. */
+  cd?: string | null;
 }
 
 export interface Autenticador {
@@ -33,7 +36,9 @@ export function criarAutenticador(): Autenticador | null {
         // Custa uma consulta ao Auth por token novo; a memória abaixo segura.
         const decodificado = await auth.verifyIdToken(token, true);
         const papel = typeof decodificado.papel === 'string' ? decodificado.papel : '';
-        return { uid: decodificado.uid, papel };
+        const cd = cdDoClaim(decodificado.cd);
+        if (cd === undefined) return null;
+        return { uid: decodificado.uid, papel, cd };
       } catch {
         return null;
       }

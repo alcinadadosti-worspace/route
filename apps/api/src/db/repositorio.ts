@@ -146,7 +146,9 @@ export interface Repositorio {
   clientesComEnderecoEmRevisao(): Promise<Array<{ id: string } & Cliente>>;
   /** Quantos pedidos num status — contagem no banco, sem trazer os documentos:
    * o painel pergunta isto a cada minuto para o aviso da aba Decisões. */
-  contarPedidosComStatus(status: StatusPedido): Promise<number>;
+  contarPedidosComStatus(status: StatusPedido, cdId?: string): Promise<number>;
+  /** Quem tem pedido deste CD — é o que faz um cliente ser dele. */
+  idsDeClientesDoCd(cdId: string): Promise<Set<string>>;
   /** Clientes com estas latitudes exatas — para achar ponto repetido sem ler
    * a coleção inteira a cada lote da busca. */
   clientesNasLatitudes(lats: number[]): Promise<Array<{ id: string } & Cliente>>;
@@ -575,8 +577,12 @@ export class RepositorioMemoria implements Repositorio {
     return [...this.clientes].filter(([, c]) => c.enderecoEmRevisao).map(([id, c]) => ({ ...c, id }));
   }
 
-  async contarPedidosComStatus(status: StatusPedido): Promise<number> {
-    return [...this.pedidos.values()].filter((p) => p.status === status).length;
+  async contarPedidosComStatus(status: StatusPedido, cdId?: string): Promise<number> {
+    return [...this.pedidos.values()].filter((p) => p.status === status && (!cdId || p.cdId === cdId)).length;
+  }
+
+  async idsDeClientesDoCd(cdId: string): Promise<Set<string>> {
+    return new Set([...this.pedidos.values()].filter((p) => p.cdId === cdId).map((p) => p.clienteId));
   }
 
   async clientesNasLatitudes(lats: number[]): Promise<Array<{ id: string } & Cliente>> {

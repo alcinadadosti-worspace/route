@@ -22,6 +22,13 @@ const ROTULO_PAPEL: Record<string, string> = {
   motorista: 'motorista',
 };
 
+/** O CD da conta: duas pessoas no mesmo navegador, cada uma vendo uma metade,
+ * precisam saber QUAL metade está na tela. */
+const ROTULO_CD: Record<string, string> = {
+  penedo: 'só CD Penedo',
+  palmeira: 'só CD Palmeira dos Índios',
+};
+
 const ABAS: Array<{ id: Aba; rotulo: string }> = [
   { id: 'importacao', rotulo: 'Importação' },
   { id: 'decisoes', rotulo: 'Decisões' },
@@ -35,7 +42,7 @@ const ABAS: Array<{ id: Aba; rotulo: string }> = [
 export function App() {
   const [aba, setAba] = useState<Aba>('importacao');
   const atualizacao = useAtualizacao();
-  const { usuario, papel, ehEscritorio, carregando, entrar, sair } = useAutenticacao();
+  const { usuario, papel, cd, ehEscritorio, carregando, entrar, sair } = useAutenticacao();
   const decisoesPendentes = useDecisoesPendentes(!!usuario && ehEscritorio === true, aba);
 
   // Só depois de o login se resolver: no carregamento da página o usuário é
@@ -115,6 +122,7 @@ export function App() {
           <span className="sub mono">
             {usuario.email}
             {papel && ` · ${ROTULO_PAPEL[papel] ?? papel}`}
+            {papel && ` · ${cd ? (ROTULO_CD[cd] ?? `só CD ${cd}`) : 'todos os CDs'}`}
           </span>
           <button onClick={() => confirmarDescarte() && void sair()}>Sair</button>
         </div>

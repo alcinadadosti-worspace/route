@@ -258,9 +258,16 @@ class RepositorioFirestore implements Repositorio {
     return [...porId.values()];
   }
 
-  async contarPedidosComStatus(status: StatusPedido): Promise<number> {
-    const r = await this.pedidos.where('status', '==', status).count().get();
+  async contarPedidosComStatus(status: StatusPedido, cdId?: string): Promise<number> {
+    // Duas igualdades: atendidas pelos índices automáticos de campo único.
+    const doStatus = this.pedidos.where('status', '==', status);
+    const r = await (cdId ? doStatus.where('cdId', '==', cdId) : doStatus).count().get();
     return r.data().count;
+  }
+
+  async idsDeClientesDoCd(cdId: string): Promise<Set<string>> {
+    const r = await this.pedidos.where('cdId', '==', cdId).select('clienteId').get();
+    return new Set(r.docs.map((d) => (d.data() as { clienteId: string }).clienteId));
   }
 
   async pedidosComStatus(status: StatusPedido): Promise<Array<{ id: string } & Pedido>> {

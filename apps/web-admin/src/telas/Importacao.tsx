@@ -609,6 +609,9 @@ export function Importacao() {
             {(relatorio.semCadastro ?? 0) > 0 && (
               <Metrica valor={relatorio.semCadastro ?? 0} rotulo="Fora da base de revendedoras" />
             )}
+            {(relatorio.foraDoCd ?? 0) > 0 && (
+              <Metrica valor={relatorio.foraDoCd ?? 0} rotulo="De outro CD (ignorados)" />
+            )}
             <Metrica valor={relatorio.duplicados} rotulo="Duplicados" />
             <Metrica valor={relatorio.prontosParaRota} rotulo="Prontos p/ rota" />
             <Metrica valor={relatorio.geocodificados} rotulo="Geocodificados" />
@@ -648,6 +651,13 @@ export function Importacao() {
             <Metrica valor={relatorio.rejeitados.length} rotulo="Rejeitados" />
             <Metrica valor={relatorio.semCarga ?? 0} rotulo="Rota sem peso" />
           </div>
+
+          {(relatorio.foraDoCd ?? 0) > 0 && (
+            <div className="alerta">
+              {relatorio.foraDoCd} pedido(s) são de <strong>outro CD</strong> e não foram importados: esta conta é só
+              do seu. Quem importa os de lá é a conta do outro CD, ou a geral.
+            </div>
+          )}
 
           {(relatorio.semCarga ?? 0) > 0 && (
             <div className="alerta">

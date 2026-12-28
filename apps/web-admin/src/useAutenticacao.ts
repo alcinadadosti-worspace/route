@@ -22,6 +22,9 @@ export function useAutenticacao() {
    * permite dizer isso de uma vez, na cara.
    */
   const [papel, setPapel] = useState<string | null>(null);
+  /** CD a que a conta é restrita; null = geral. Só para dizer na tela: quem
+   * filtra é a API. */
+  const [cd, setCd] = useState<string | null>(null);
 
   useEffect(
     () =>
@@ -29,14 +32,21 @@ export function useAutenticacao() {
         setUsuario(u);
         if (!u) {
           setPapel(null);
+          setCd(null);
           setCarregando(false);
           return;
         }
         u.getIdTokenResult()
-          .then((r) => setPapel(typeof r.claims.papel === 'string' ? r.claims.papel : ''))
+          .then((r) => {
+            setPapel(typeof r.claims.papel === 'string' ? r.claims.papel : '');
+            setCd(typeof r.claims.cd === 'string' ? r.claims.cd : null);
+          })
           // Sem conseguir ler o claim, não trava o painel: a API continua sendo
           // a autoridade — isto aqui é só para explicar melhor.
-          .catch(() => setPapel(null))
+          .catch(() => {
+            setPapel(null);
+            setCd(null);
+          })
           .finally(() => setCarregando(false));
       }),
     [],
@@ -45,6 +55,7 @@ export function useAutenticacao() {
   return {
     usuario,
     papel,
+    cd,
     /** null = não deu para saber; aí não bloqueia, quem decide é a API. */
     ehEscritorio: papel == null ? null : ESCRITORIO.includes(papel),
     carregando,

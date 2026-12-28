@@ -965,3 +965,40 @@ test('se o lote falhar DEPOIS do pin, reimportar funciona e não abre revisão f
   assert.equal(cliente.enderecoEmRevisao ?? null, null);
   assert.deepEqual(cliente.coordenada, { lat: -10.404108, lng: -36.431132 });
 });
+
+test('conta de um CD: a linha do outro é ignorada e contada; a sem CD é recusada', async () => {
+  const repo = new RepositorioMemoria();
+  const planilha = xlsxDe([
+    linhaRota(),
+    linhaRota({ CodigoPedido: '520000998', Pessoa: '7000944', NomePessoa: 'OUTRA PESSOA', 'Cód Estrutura Pai': '1.515' }),
+    linhaRota({ CodigoPedido: '520000999', Pessoa: '7000945', NomePessoa: 'CONSUMIDOR', 'Cód Estrutura Pai': '' }),
+  ]);
+  const rel = await importarPlanilha('c.xlsx', planilha, repo, { cdPermitido: 'penedo' });
+  assert.equal(rel.importados, 1);
+  assert.equal(rel.foraDoCd, 1);
+  assert.equal(rel.rejeitados.length, 1);
+  assert.match(rel.rejeitados[0]!.motivo, /CD não reconhecido/);
+  assert.ok(!JSON.stringify(rel).includes('OUTRA PESSOA'));
+  // Nem o cliente do outro CD é criado ou alterado.
+  assert.deepEqual((await repo.listarClientes()).map((c) => c.id), ['7000943']);
+  // A conta geral importa os três, e o que já entrou conta como repetido.
+  const geral = await importarPlanilha('c.xlsx', planilha, repo);
+  assert.equal(geral.importados, 2);
+  assert.equal(geral.duplicados, 1);
+  assert.equal(geral.foraDoCd, undefined);
+});
+
+test('conta de um CD não apaga, por cancelamento, pedido que aqui está no outro — e a geral ainda consegue', async () => {
+  const repo = new RepositorioMemoria();
+  await importarPlanilha('c.xlsx', xlsxDe([linhaRota()]), repo);
+  await repo.salvarPedido('520000997', { ...(await repo.obterPedido('520000997'))!, cdId: 'palmeira' });
+  const cancelada = xlsxDe([linhaRota({ 'SituaçãoComercial': 'Cancelado' })]);
+  const rel = await importarPlanilha('c.xlsx', cancelada, repo, { cdPermitido: 'penedo' });
+  assert.ok(await repo.obterPedido('520000997'));
+  assert.ok(rel.alertas.some((a) => /outro CD/.test(a.mensagem)));
+  // Cancelado do outro CD na planilha: nem olha.
+  await importarPlanilha('c.xlsx', cancelada, repo, { cdPermitido: 'palmeira' });
+  assert.ok(await repo.obterPedido('520000997'));
+  await importarPlanilha('c.xlsx', cancelada, repo);
+  assert.equal(await repo.obterPedido('520000997'), null);
+});

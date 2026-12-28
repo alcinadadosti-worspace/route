@@ -64,7 +64,9 @@ export function PedidoDigitado({
   enviar: (campos: Campos) => Promise<RelatorioImportacao>;
   aoFechar: () => void;
 }) {
-  const [cdId, setCdId] = useState(cdInicial);
+  const [cdEscolhido, setCdId] = useState(cdInicial);
+  // Conta de um CD só: não há o que escolher.
+  const cdId = cdEscolhido || (Object.keys(cds).length === 1 ? Object.keys(cds)[0]! : '');
   const [campos, setCampos] = useState(VAZIO);
   const [erros, setErros] = useState<Partial<Record<CampoDoPedidoDigitado, string>>>({});
   const [erro, setErro] = useState<string | null>(null);

@@ -1481,3 +1481,21 @@ test('responder FISCAL depois de a mudança de cadastro já ter sido respondida 
   assert.equal(remapear.ok, false, 'a pergunta já respondida não pode voltar');
   assert.ok((await repo.listarClientes())[0]!.coordenada, 'o pin mantido continua');
 });
+
+test('XML com conta de um CD: a nota do outro CD não cria pedido nem cliente, só conta', async () => {
+  const repo = new RepositorioMemoria();
+  repo.cds = {
+    penedo: { nome: 'CD Penedo', coordenada: { lat: -10, lng: -36 }, cnpj: '00000000000000' },
+    palmeira: { nome: 'CD Palmeira', coordenada: { lat: -9, lng: -36 }, cnpj: '14.750.618/0001-55' },
+  };
+  const arquivo = [{ nome: 'a.xml', conteudo: xml }];
+  const fora = await importarXmls(arquivo, repo, null, 'penedo');
+  assert.deepEqual([fora.total, fora.importados, fora.foraDoCd, fora.rejeitados.length], [1, 0, 1, 0]);
+  assert.equal((await repo.listarClientes()).length, 0);
+  const dentro = await importarXmls(arquivo, repo, null, 'palmeira');
+  assert.deepEqual([dentro.importados, dentro.foraDoCd], [1, undefined]);
+  // Emitente que não é de CD nenhum: recusada com motivo.
+  repo.cds = {};
+  const sem = await importarXmls(arquivo, new RepositorioMemoria(), null, 'penedo');
+  assert.match(sem.rejeitados[0]!.motivo, /CD não reconhecido/);
+});

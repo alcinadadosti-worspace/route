@@ -17,6 +17,7 @@ import {
 } from '@rota/shared';
 import { parseNfe, type NotaImportada } from '../nfe/parser.js';
 import type { Repositorio } from '../db/repositorio.js';
+import { MOTIVO_SEM_CD } from './servico-planilha.js';
 import type { Geocodificador } from '../geocodificacao/google.js';
 import { buscarPonto } from '../geocodificacao/desfecho.js';
 import { enderecoEhMaisNovo } from './endereco-mais-novo.js';
@@ -40,6 +41,8 @@ export async function importarXmls(
   arquivos: AsyncIterable<ArquivoXml> | Iterable<ArquivoXml>,
   repo: Repositorio,
   geocodificador: Geocodificador | null = null,
+  /** Conta de um CD só: a nota do outro é ignorada e contada (`foraDoCd`). */
+  cdPermitido: string | null = null,
 ): Promise<RelatorioImportacao> {
   const relatorio: RelatorioImportacao = {
     total: 0,
@@ -116,6 +119,7 @@ export async function importarXmls(
           geocodificador,
           relatorio,
           cdPorCnpj,
+          cdPermitido,
           porCliente,
           chavesVistas,
           numerosVistos,
@@ -189,6 +193,7 @@ async function processarArquivo(
     geocodificador: Geocodificador | null;
     relatorio: RelatorioImportacao;
     cdPorCnpj: Map<string, string>;
+    cdPermitido: string | null;
     porCliente: <T>(clienteId: string, tarefa: () => Promise<T>) => Promise<T>;
     chavesVistas: Set<string>;
     numerosVistos: Set<string>;
@@ -203,6 +208,15 @@ async function processarArquivo(
     return { alertas, rejeitado: { arquivo: arquivo.nome, motivo: resultado.motivo } };
   }
   const nota = resultado.nota;
+  const cdId = nota.emitenteCnpj ? (cdPorCnpj.get(nota.emitenteCnpj) ?? null) : null;
+  // Antes de tudo: adiante a nota já grava endereço no cliente e paga busca.
+  if (ctx.cdPermitido && cdId !== ctx.cdPermitido) {
+    if (cdId) {
+      relatorio.foraDoCd = (relatorio.foraDoCd ?? 0) + 1;
+      return { alertas };
+    }
+    return { alertas, rejeitado: { arquivo: arquivo.nome, motivo: MOTIVO_SEM_CD } };
+  }
 
   // Dedupe estrutural: chave de acesso é o ID do pedido (seção 7.2). O Set cobre
   // o mesmo arquivo repetido DENTRO da remessa, que ainda não está gravado e
@@ -319,7 +333,6 @@ async function processarArquivo(
     relatorio.retiradaAConfirmar = (relatorio.retiradaAConfirmar ?? 0) + 1;
   }
 
-  const cdId = nota.emitenteCnpj ? (cdPorCnpj.get(nota.emitenteCnpj) ?? null) : null;
   relatorio.porCd[cdId ?? '—'] = (relatorio.porCd[cdId ?? '—'] ?? 0) + 1;
   // Peso zerado só importa para quem VAI NO CAMINHÃO. O que parecia defeito do
   // ERP ("um terço das notas sem volume/peso") revelou-se a assinatura da
@@ -918,8 +931,12 @@ async function liberarPedidosEmRevisao(
  * qualquer ordem de chegada das notas na remessa. Quem tem override de entrega
  * (8.4) carrega o próprio ponto e não depende do cadastro. Devolve quantos
  * foram segurados.
+ *
+ * Segura os dos DOIS CDs — o endereço é do cliente, que pode ter pedido nos
+ * dois —, mas com `cdDaConta` conta só os dela: são os que ela vai achar na aba
+ * Decisões.
  */
-export async function segurarProntosEmRevisao(repo: Repositorio): Promise<number> {
+export async function segurarProntosEmRevisao(repo: Repositorio, cdDaConta: string | null = null): Promise<number> {
   const emRevisao = new Map(
     (await repo.clientesComEnderecoEmRevisao()).map((c) => [c.id, c.enderecoEmRevisao!] as const),
   );
@@ -936,8 +953,8 @@ export async function segurarProntosEmRevisao(repo: Repositorio): Promise<number
     });
   }
   // Condicional: o pedido publicado no meio não sai da rota pelas costas.
-  const pulados = await repo.atualizarPedidosSeStatus(alteracoes);
-  return alteracoes.length - pulados.length;
+  const pulados = new Set(await repo.atualizarPedidosSeStatus(alteracoes));
+  return alteracoes.filter((a) => !pulados.has(a.id) && (!cdDaConta || a.dados.cdId === cdDaConta)).length;
 }
 
 /**
@@ -946,8 +963,12 @@ export async function segurarProntosEmRevisao(repo: Repositorio): Promise<number
  * cliente e o pedido dela que veio no romaneio da manhã seguia pronto, na
  * montagem, e a prévia que o incluísse era recusada inteira.
  */
-export async function segurarProntosEAvisar(repo: Repositorio, relatorio: RelatorioImportacao): Promise<void> {
-  const segurados = await segurarProntosEmRevisao(repo);
+export async function segurarProntosEAvisar(
+  repo: Repositorio,
+  relatorio: RelatorioImportacao,
+  cdDaConta: string | null = null,
+): Promise<void> {
+  const segurados = await segurarProntosEmRevisao(repo, cdDaConta);
   if (segurados === 0) return;
   relatorio.pendentesDeDecisao += segurados;
   relatorio.alertas.push({
@@ -990,7 +1011,7 @@ export function mesclarRelatorios(
   // `!== undefined`, não "se tiver valor": o cadastro reimportado sem mudança
   // devolve 0 novas / 0 atualizadas, e o zero precisa chegar à tela — senão o
   // operador não sabe se o cadastro foi lido.
-  for (const campo of ['romaneios', 'semCadastro', 'revendedoras', 'clientesAtualizados'] as const) {
+  for (const campo of ['romaneios', 'semCadastro', 'foraDoCd', 'revendedoras', 'clientesAtualizados'] as const) {
     if (origem[campo] !== undefined) destino[campo] = (destino[campo] ?? 0) + origem[campo];
   }
   if (origem.folhas) destino.folhas = [...(destino.folhas ?? []), ...origem.folhas];

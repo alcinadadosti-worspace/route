@@ -13,7 +13,7 @@ import {
   lerRomaneio,
   type Romaneio,
 } from './romaneio.js';
-import { codCdDoCd, importarLinhas, relatorioVazio } from './servico-planilha.js';
+import { cdDoCodCd, codCdDoCd, importarLinhas, relatorioVazio } from './servico-planilha.js';
 import { clienteACompletar } from './dados-cliente.js';
 import { segurarProntosEAvisar } from './servico.js';
 import type { Repositorio } from '../db/repositorio.js';
@@ -39,7 +39,7 @@ export async function importarRomaneios(
   arquivos: Array<{ nome: string; conteudo: Uint8Array }>,
   repo: Repositorio,
   /** O CD que o operador escolheu para as folhas SEM motorista desta remessa. */
-  opcoes: { cdSemMotorista?: string } = {},
+  opcoes: { cdSemMotorista?: string; cdPermitido?: string | null } = {},
 ): Promise<RelatorioImportacao> {
   const relatorio = relatorioVazio();
   const lidos: Array<{ romaneio: Romaneio; codCd: string }> = [];
@@ -60,6 +60,14 @@ export async function importarRomaneios(
           { arquivo: arquivo.nome, rota: leitura.romaneio.rota, pacotes: leitura.romaneio.quantidade },
         ];
       }
+      continue;
+    }
+    // Folha do outro CD, com conta de um CD só: nada dela entra, nem as linhas
+    // recusadas viram motivo na tela (trazem o nome da destinatária).
+    if (opcoes.cdPermitido && cdDoCodCd(cd.codCd) !== opcoes.cdPermitido) {
+      const linhas = leitura.romaneio.linhas.length + (leitura.romaneio.recusadas?.length ?? 0);
+      relatorio.total += linhas;
+      relatorio.foraDoCd = (relatorio.foraDoCd ?? 0) + linhas;
       continue;
     }
     lidos.push({ romaneio: leitura.romaneio, codCd: cd.codCd });
@@ -125,12 +133,16 @@ export async function importarPedidoDigitado(
   repo: Repositorio,
   corpo: unknown,
   uid: string,
+  cdPermitido: string | null = null,
 ): Promise<ResultadoDigitado> {
   const v = validarPedidoDigitado(corpo);
   if (!v.ok) return { ok: false, status: 400, erro: 'Confira os campos do pedido.', erros: v.erros };
   const { cdId, ...linha } = v.pedido;
   const codCd = codCdDoCd(cdId);
   if (!codCd) return { ok: false, status: 400, erro: `CD '${cdId}' não cadastrado.`, erros: { cdId: 'CD não cadastrado.' } };
+  if (cdPermitido && cdId !== cdPermitido) {
+    return { ok: false, status: 403, erro: 'Esta conta só digita pedido do CD dela.', erros: { cdId: 'CD de outra conta.' } };
+  }
   const relatorio = relatorioVazio();
   await importarRomaneiosLidos(
     [{ romaneio: { rota: '', motorista: '', quantidade: null, linhas: [linha] }, codCd, digitadoPor: uid }],
@@ -138,7 +150,7 @@ export async function importarPedidoDigitado(
     relatorio,
   );
   // O fim que a rota de importação faz para as outras origens.
-  await segurarProntosEAvisar(repo, relatorio);
+  await segurarProntosEAvisar(repo, relatorio, cdPermitido);
   return { ok: true, relatorio };
 }
 

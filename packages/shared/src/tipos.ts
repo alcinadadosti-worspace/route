@@ -466,6 +466,9 @@ export interface Usuario {
   nome: string;
   papel: Papel;
   ativo: boolean;
+  /** CD da pessoa. No escritório, espelha o claim `cd` (null = conta geral);
+   * no motorista, só diz ao painel de um CD quem é de lá. */
+  cdId?: string | null;
 }
 
 /** `trilhas/{trilhaId}` — trecho fora da malha OSM (seção 7.4). */
@@ -785,6 +788,11 @@ export interface RelatorioImportacao {
    * nem o telefone de ninguém.
    */
   semCadastro?: number;
+  /**
+   * Pedidos de OUTRO CD ignorados porque a conta que importou é de um CD só.
+   * Contados para o operador não achar que o arquivo foi lido pela metade.
+   */
+  foraDoCd?: number;
   /**
    * Clientes do romaneio fora da base que ainda esperam dados do Admin
    * Estoque (`Cliente.completarDados`): a tela da importação abre o
