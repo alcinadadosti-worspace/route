@@ -1,5 +1,5 @@
 import { Girando } from '../Carregando';
-import { motoristasParaRota } from '../motoristas';
+import { motoristaDaRota, motoristasParaRota } from '../motoristas';
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import {
   diaEmAlagoas,
@@ -112,7 +112,10 @@ export function Rotas() {
     null,
   );
   const [usuarios, setUsuarios] = useState<Array<{ id: string } & Usuario>>([]);
-  const [motoristaId, setMotoristaId] = useState('');
+  const [motoristaEscolhido, setMotoristaId] = useState('');
+  /** Do CD de onde a rota da prévia parte: com um só, não há o que escolher. */
+  const motoristasDoCd = motoristasParaRota(usuarios, previa?.cd.id ?? null);
+  const motoristaId = motoristaDaRota(motoristasDoCd, motoristaEscolhido);
   /** Sai no rodapé do PDF da rota que vai ser publicada. */
   const [observacao, setObservacao] = useState('');
   const [publicando, setPublicando] = useState(false);
@@ -279,7 +282,6 @@ export function Rotas() {
           // TODOS ficam guardados para dar nome às rotas antigas: filtrar aqui
           // fazia a rota de um motorista desativado exibir o uid cru para sempre.
           setUsuarios(us);
-          setMotoristaId((atual) => atual || motoristasParaRota(us)[0]?.id || '');
           completaRef.current = true;
           setCarregado(true);
         }
@@ -1920,14 +1922,18 @@ export function Rotas() {
           <div className="publicacao">
             <label className="opcao">
               Motorista:
-              <select value={motoristaId} onChange={(e) => setMotoristaId(e.target.value)}>
-                {motoristasParaRota(usuarios).map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.nome}
-                  </option>
-                ))}
-              </select>
-              {usuarios.length > 0 && motoristasParaRota(usuarios).length === 0 && (
+              {motoristasDoCd.length === 1 && <strong>{motoristasDoCd[0]!.nome}</strong>}
+              {motoristasDoCd.length > 1 && (
+                <select value={motoristaId} onChange={(e) => setMotoristaId(e.target.value)}>
+                  <option value="">Escolha…</option>
+                  {motoristasDoCd.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.nome}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {usuarios.length > 0 && motoristasDoCd.length === 0 && (
                 <span className="decisao-aviso"> Nenhum motorista ativo cadastrado — a rota não tem para quem ir.</span>
               )}
             </label>
